@@ -8,7 +8,7 @@
         <ImplicitUsings>enable</ImplicitUsings>
         <RootNamespace>MyTube</RootNamespace>
         <AssemblyName>MyTube</AssemblyName>
-        <Version>1.0.37</Version>
+        <Version>1.0.40</Version>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
         <!-- 실행 파일(EXE) 아이콘 -->
@@ -46,7 +46,7 @@
     </ItemGroup>
 
     <ItemGroup>
-        <None Include="..\lib\avcodec-61.dll" Link="ffmpeg\bin\avcodec-61.dll">
+        <None Include="..\lib\avcodec-61.zip" Link="ffmpeg\bin\avcodec-61.zip">
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         </None>
         <None Include="..\lib\avdevice-61.dll" Link="ffmpeg\bin\avdevice-61.dll">

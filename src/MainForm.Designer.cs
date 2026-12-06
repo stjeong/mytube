@@ -18,6 +18,8 @@ partial class MainForm
     private ToolStripSeparator toolsSeparator;
     private ToolStripMenuItem extensionMenuItem;
     private ToolStripMenuItem helpMenuItem;
+    private ToolStripMenuItem updateMenuItem;
+    private ToolStripSeparator helpSeparator;
     private ToolStripMenuItem aboutMenuItem;
     private ToolStrip toolStrip;
     private ToolStripTextBox addressTextBox;
@@ -52,6 +54,8 @@ partial class MainForm
         toolsSeparator = new ToolStripSeparator();
         extensionMenuItem = new ToolStripMenuItem();
         helpMenuItem = new ToolStripMenuItem();
+        updateMenuItem = new ToolStripMenuItem();
+        helpSeparator = new ToolStripSeparator();
         aboutMenuItem = new ToolStripMenuItem();
         toolStrip = new ToolStrip();
         addressTextBox = new ToolStripTextBox();
@@ -142,9 +146,15 @@ partial class MainForm
         //
         // helpMenuItem (도움말)
         //
-        helpMenuItem.DropDownItems.AddRange(new ToolStripItem[] { aboutMenuItem });
+        helpMenuItem.DropDownItems.AddRange(new ToolStripItem[] { updateMenuItem, helpSeparator, aboutMenuItem });
         helpMenuItem.Name = "helpMenuItem";
         helpMenuItem.Text = "도움말(&H)";
+        //
+        // updateMenuItem (최신 버전 업데이트)
+        //
+        updateMenuItem.Name = "updateMenuItem";
+        updateMenuItem.Text = "최신 버전 업데이트(&U)...";
+        updateMenuItem.Click += UpdateMenuItem_Click;
         //
         // aboutMenuItem (정보)
         //

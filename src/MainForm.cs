@@ -552,6 +552,21 @@ public partial class MainForm : Form
             "정보", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
+    private async void UpdateMenuItem_Click(object? sender, EventArgs e)
+    {
+        updateMenuItem.Enabled = false;
+        updateMenuItem.Text = "업데이트 확인 중...";
+        try
+        {
+            await Updater.CheckAndUpdateAsync(this, _isDark);
+        }
+        finally
+        {
+            updateMenuItem.Text = "최신 버전 업데이트(&U)...";
+            updateMenuItem.Enabled = true;
+        }
+    }
+
     // ===== 테마 =====
 
     private void DarkThemeMenuItem_CheckedChanged(object? sender, EventArgs e)

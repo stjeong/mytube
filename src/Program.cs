@@ -19,6 +19,8 @@ internal static class Program
             return;
         }
 
+        // 배포된 ffmpeg\bin 의 압축(.zip) DLL을 첫 실행 시 전개한 뒤 등록.
+        FfmpegHelper.PrepareBinaries();
         FfmpegHelper.RegisterBinaries();
 
         // 메인 윈도우가 준비될 때까지 스플래시 표시(메인이 준비되면 스스로 닫는다).
