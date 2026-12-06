@@ -12,18 +12,19 @@ internal sealed class DownloadProgressForm : Form
     private readonly bool _dark;
     private readonly Label _label;
     private readonly ProgressBar _bar;
+    private string _prefix = string.Empty;
 
     private DownloadProgressForm(string title, bool dark)
     {
         _dark = dark;
 
-        Text = "업데이트";
+        Text = "다운로드";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         ControlBox = false;
         MaximizeBox = false;
         MinimizeBox = false;
         ShowInTaskbar = false;
-        StartPosition = FormStartPosition.CenterParent;
+        StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(440, 104);
 
@@ -76,6 +77,33 @@ internal sealed class DownloadProgressForm : Form
         return result;
     }
 
+    /// <summary>여러 파일을 순차 다운로드한다. 하나라도 실패하면 중단하고 false를 반환한다.</summary>
+    public static bool RunMulti(IReadOnlyList<(string Url, string Dest, string Label)> items, string title, bool dark)
+    {
+        using DownloadProgressForm form = new(title, dark);
+        bool allOk = false;
+
+        form.Shown += async (_, _) =>
+        {
+            allOk = true;
+            for (int i = 0; i < items.Count; i++)
+            {
+                form._prefix = $"[{i + 1}/{items.Count}] {items[i].Label}  ";
+                bool ok = await form.DownloadAsync(items[i].Url, items[i].Dest);
+                if (!ok)
+                {
+                    allOk = false;
+                    break;
+                }
+            }
+
+            form.DialogResult = allOk ? DialogResult.OK : DialogResult.Cancel;
+        };
+
+        form.ShowDialog();
+        return allOk;
+    }
+
     private async Task<bool> DownloadAsync(string url, string destPath)
     {
         try
@@ -121,11 +149,11 @@ internal sealed class DownloadProgressForm : Form
             double totalMb = total.Value / 1024d / 1024d;
             int pct = (int)Math.Min(100, read * 100 / total.Value);
             _bar.Value = pct;
-            _label.Text = $"다운로드 중...  {mb:0.0} / {totalMb:0.0} MB  ({pct}%)";
+            _label.Text = $"{_prefix}다운로드 중...  {mb:0.0} / {totalMb:0.0} MB  ({pct}%)";
         }
         else
         {
-            _label.Text = $"다운로드 중...  {mb:0.0} MB";
+            _label.Text = $"{_prefix}다운로드 중...  {mb:0.0} MB";
         }
     }
 

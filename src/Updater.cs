@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
@@ -56,6 +57,31 @@ internal static class Updater
             return;
         }
 
+        string dir = Path.Combine(Path.GetTempPath(), "MyTubeUpdate");
+        try
+        {
+            Directory.CreateDirectory(dir);
+        }
+        catch
+        {
+            // 무시하고 아래에서 실패 처리.
+        }
+
+        // MSIX로 설치되어 실행 중이면 MSIX로, 그 외(ZIP/단독 실행)면 ZIP으로 업데이트.
+        if (IsPackaged())
+        {
+            await InstallFromMsixAsync(owner, rel, dir, dark);
+        }
+        else
+        {
+            await InstallFromZipAsync(owner, rel, dir, dark);
+        }
+    }
+
+    // ===== MSIX 설치(패키지 앱) =====
+
+    private static async Task InstallFromMsixAsync(IWin32Window owner, ReleaseInfo rel, string dir, bool dark)
+    {
         AssetInfo? msix = rel.Assets.FirstOrDefault(a => a.Name.EndsWith(".msix", StringComparison.OrdinalIgnoreCase));
         AssetInfo? cer = rel.Assets.FirstOrDefault(a => a.Name.EndsWith(".cer", StringComparison.OrdinalIgnoreCase));
 
@@ -65,16 +91,6 @@ internal static class Updater
                 "업데이트", MessageBoxButtons.OK, MessageBoxIcon.Information);
             OpenUrl(rel.HtmlUrl);
             return;
-        }
-
-        string dir = Path.Combine(Path.GetTempPath(), "MyTubeUpdate");
-        try
-        {
-            Directory.CreateDirectory(dir);
-        }
-        catch
-        {
-            // 무시하고 아래에서 실패 처리.
         }
 
         string msixPath = Path.Combine(dir, msix.Name);
@@ -118,6 +134,110 @@ internal static class Updater
             OpenUrl(dir);
         }
     }
+
+    // ===== ZIP 설치(단독 실행본) =====
+
+    private static async Task InstallFromZipAsync(IWin32Window owner, ReleaseInfo rel, string dir, bool dark)
+    {
+        AssetInfo? zip = rel.Assets.FirstOrDefault(a => a.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
+        if (zip is null)
+        {
+            MessageBox.Show(owner, "설치 파일(ZIP)을 찾을 수 없습니다. 릴리스 페이지를 엽니다.",
+                "업데이트", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            OpenUrl(rel.HtmlUrl);
+            return;
+        }
+
+        string zipPath = Path.Combine(dir, zip.Name);
+        bool ok = await DownloadProgressForm.RunAsync(owner, zip.Url, zipPath,
+            $"v{rel.Version.ToString(3)} 업데이트 다운로드 중...", dark);
+        if (!ok)
+        {
+            return;
+        }
+
+        string extractDir = Path.Combine(dir, "extract");
+        try
+        {
+            if (Directory.Exists(extractDir))
+            {
+                Directory.Delete(extractDir, recursive: true);
+            }
+
+            ZipFile.ExtractToDirectory(zipPath, extractDir);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(owner, "다운로드한 파일의 압축을 풀지 못했습니다.\n\n" + ex.Message,
+                "업데이트", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        string installDir = AppContext.BaseDirectory.TrimEnd('\\', '/');
+        string exePath = Environment.ProcessPath ?? Path.Combine(installDir, "MyTube.exe");
+
+        DialogResult go = MessageBox.Show(owner,
+            $"업데이트를 적용하려면 MyTube를 종료한 뒤 파일을 교체하고 다시 시작합니다.\n\n설치 위치: {installDir}\n\n지금 진행하시겠습니까?",
+            "업데이트", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
+        if (go != DialogResult.OK)
+        {
+            return;
+        }
+
+        // 실행 중인 exe는 스스로 덮어쓸 수 없으므로, 종료를 기다렸다가 교체·재시작하는 보조 스크립트를 띄운다.
+        string scriptPath = Path.Combine(dir, "apply-update.ps1");
+        string script =
+            "param([int]$ProcId,[string]$Src,[string]$Dest,[string]$Exe)\r\n" +
+            "try { Wait-Process -Id $ProcId -Timeout 60 -ErrorAction SilentlyContinue } catch {}\r\n" +
+            "Start-Sleep -Milliseconds 800\r\n" +
+            "robocopy $Src $Dest /E /R:3 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null\r\n" +
+            "Start-Process -FilePath $Exe\r\n";
+
+        try
+        {
+            File.WriteAllText(scriptPath, script);
+
+            ProcessStartInfo psi = new()
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{scriptPath}\" " +
+                            $"-ProcId {Environment.ProcessId} -Src \"{extractDir}\" -Dest \"{installDir}\" -Exe \"{exePath}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            Process.Start(psi);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(owner,
+                "업데이트 적용을 시작하지 못했습니다. 아래 폴더의 파일을 수동으로 복사하세요.\n\n" + extractDir + "\n\n" + ex.Message,
+                "업데이트", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            OpenUrl(extractDir);
+            return;
+        }
+
+        // 보조 스크립트가 파일을 교체할 수 있도록 현재 앱을 종료한다.
+        Application.Exit();
+    }
+
+    /// <summary>MSIX 등 패키지(AppX) 컨텍스트에서 실행 중인지 여부.</summary>
+    private static bool IsPackaged()
+    {
+        try
+        {
+            int len = 0;
+            int rc = GetCurrentPackageFullName(ref len, null);
+            const int APPMODEL_ERROR_NO_PACKAGE = 15700;
+            return rc != APPMODEL_ERROR_NO_PACKAGE;
+        }
+        catch
+        {
+            return false; // API 미지원 등 → 비패키지로 간주
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetCurrentPackageFullName(ref int packageFullNameLength, System.Text.StringBuilder? packageFullName);
 
     private static async Task<ReleaseInfo?> FetchLatestAsync()
     {

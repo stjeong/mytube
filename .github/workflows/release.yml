@@ -46,6 +46,12 @@ jobs:
             -o publish
           New-Item -ItemType Directory -Force dist | Out-Null
 
+      # 산출물(ZIP/MSIX)에서 ffmpeg 디렉터리는 제외한다.
+      - name: Remove ffmpeg directory from payload
+        shell: pwsh
+        run: |
+          if (Test-Path "publish\ffmpeg") { Remove-Item "publish\ffmpeg" -Recurse -Force }
+
       - name: Create ZIP
         shell: pwsh
         run: |

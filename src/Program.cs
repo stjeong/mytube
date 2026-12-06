@@ -19,7 +19,9 @@ internal static class Program
             return;
         }
 
-        // 배포된 ffmpeg\bin 의 압축(.zip) DLL을 첫 실행 시 전개한 뒤 등록.
+        // ffmpeg 구성 요소가 없으면(배포 패키지에서 제외됨) GitHub에서 내려받고,
+        // 압축(.zip) DLL을 전개한 뒤 등록한다.
+        FfmpegHelper.EnsureBinaries();
         FfmpegHelper.PrepareBinaries();
         FfmpegHelper.RegisterBinaries();
 
