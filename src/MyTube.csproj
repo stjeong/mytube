@@ -1,0 +1,75 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <OutputType>WinExe</OutputType>
+        <TargetFramework>net9.0-windows</TargetFramework>
+        <Nullable>enable</Nullable>
+        <UseWindowsForms>true</UseWindowsForms>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <RootNamespace>MyTube</RootNamespace>
+        <AssemblyName>MyTube</AssemblyName>
+        <Version>1.0.37</Version>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+
+        <!-- 실행 파일(EXE) 아이콘 -->
+        <ApplicationIcon>app.ico</ApplicationIcon>
+
+        <!-- 전역 지침: C# 데스크톱 앱은 항상 PerMonitorV2 -->
+        <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+        <PackageReference Include="FFmpeg.AutoGen" Version="7.1.1" />
+    </ItemGroup>
+
+
+    <!--
+        WebView2 패키지는 WinForms 앱에도 Microsoft.Web.WebView2.Wpf.dll(net5.0-windows 빌드)을 참조로 넣는다.
+        이 DLL이 WindowsBase 5.0.0.0을 참조해, WinForms 앱이 보는 WindowsBase 4.0.0.0(호환용 facade)과
+        MSB3277 충돌 경고가 난다. WPF 컨트롤은 쓰지 않으므로 참조 해석 전에 제거한다.
+        (패키지 targets가 프로젝트 본문보다 나중에 import되므로 정적 Remove가 아니라 Target에서 제거해야 한다.)
+    -->
+    <Target Name="RemoveWebView2WpfReference" BeforeTargets="ResolveAssemblyReferences">
+        <ItemGroup>
+            <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+        </ItemGroup>
+    </Target>
+
+    <ItemGroup>
+        <!-- 창/작업표시줄 아이콘으로 쓰기 위해 .ico를 리소스로 포함 -->
+        <EmbeddedResource Include="app.ico" LogicalName="MyTube.app.ico" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <Folder Include="ffmpeg\bin\" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="..\lib\avcodec-61.dll" Link="ffmpeg\bin\avcodec-61.dll">
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </None>
+        <None Include="..\lib\avdevice-61.dll" Link="ffmpeg\bin\avdevice-61.dll">
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </None>
+        <None Include="..\lib\avfilter-10.dll" Link="ffmpeg\bin\avfilter-10.dll">
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </None>
+        <None Include="..\lib\avformat-61.dll" Link="ffmpeg\bin\avformat-61.dll">
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </None>
+        <None Include="..\lib\avutil-59.dll" Link="ffmpeg\bin\avutil-59.dll">
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </None>
+        <None Include="..\lib\postproc-58.dll" Link="ffmpeg\bin\postproc-58.dll">
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </None>
+        <None Include="..\lib\swresample-5.dll" Link="ffmpeg\bin\swresample-5.dll">
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </None>
+        <None Include="..\lib\swscale-8.dll" Link="ffmpeg\bin\swscale-8.dll">
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </None>
+    </ItemGroup>
+
+</Project>

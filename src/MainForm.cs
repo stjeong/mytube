@@ -1,0 +1,661 @@
+using Microsoft.Web.WebView2.Core;
+
+namespace MyTube;
+
+public partial class MainForm : Form
+{
+    private const string YouTubeUrl = "https://www.youtube.com";
+
+    private readonly AppSettings _settings = AppSettings.Load();
+    private bool _isDark;
+
+    private CoreWebView2Environment? _environment;
+    private readonly List<TabEntry> _tabs = new();
+    private TabEntry? _active;
+    private Label newTabButton = null!;
+    private readonly SplashForm? _splash;
+
+    private bool _isFullScreen;
+    private FormBorderStyle _prevBorderStyle;
+    private FormWindowState _prevWindowState;
+
+    private sealed class TabEntry
+    {
+        public required BrowserTab Browser { get; init; }
+        public required Panel Header { get; init; }
+        public required Label Title { get; init; }
+        public required Label Close { get; init; }
+    }
+
+    internal MainForm(SplashForm? splash = null)
+    {
+        _splash = splash;
+
+        InitializeComponent();
+        AppIcon.Apply(this);
+
+        // 준비될 때까지 메인 창은 숨긴다(스플래시만 보이도록). 핸들은 생성되므로 WebView2 초기화 가능.
+        if (_splash is not null)
+        {
+            Opacity = 0;
+        }
+
+        // 창 표시 전에 테마를 미리 적용(라이트 플래시 방지). 이벤트를 잠시 떼고 복원.
+        darkThemeMenuItem.CheckedChanged -= DarkThemeMenuItem_CheckedChanged;
+        darkThemeMenuItem.Checked = _settings.DarkTheme;
+        darkThemeMenuItem.CheckedChanged += DarkThemeMenuItem_CheckedChanged;
+        _isDark = _settings.DarkTheme;
+
+        // 저장된 재생 모드 복원(체크 표시만, 저장/탭 적용은 하지 않음).
+        UpdatePlaybackChecks(_settings.PlaybackMode);
+
+        CreateNewTabButton();
+        ApplyChromeTheme(_settings.DarkTheme);
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        WindowTheme.Apply(Handle, _isDark);
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        // WinForms 컨트롤 포커스 시의 단축키 → 활성 탭에 전달.
+        // (WebView2 포커스 시엔 각 탭에 주입된 스크립트가 처리한다.)
+        BrowserTab? tab = _active?.Browser;
+        if (tab is not null)
+        {
+            switch (keyData)
+            {
+                case Keys.Control | Keys.R:
+                    tab.ToggleRecord();
+                    return true;
+                case Keys.F5:
+                    tab.Reload();
+                    return true;
+                case Keys.Control | Keys.F:
+                    _ = tab.ShowFindBarAsync();
+                    return true;
+                case Keys.Alt | Keys.Left:
+                    tab.GoBack();
+                    return true;
+                case Keys.Alt | Keys.Right:
+                    tab.GoForward();
+                    return true;
+            }
+        }
+
+        if (keyData == (Keys.Control | Keys.T))
+        {
+            AddTab(YouTubeUrl);
+            return true;
+        }
+
+        if (keyData == (Keys.Control | Keys.PageUp))
+        {
+            ActivateRelativeTab(-1);
+            return true;
+        }
+
+        if (keyData == (Keys.Control | Keys.PageDown))
+        {
+            ActivateRelativeTab(1);
+            return true;
+        }
+
+        if ((keyData == (Keys.Control | Keys.W) || keyData == (Keys.Control | Keys.F4))
+            && _active is not null)
+        {
+            CloseTab(_active);
+            return true;
+        }
+
+        if (keyData == Keys.Escape && _isFullScreen)
+        {
+            ExitFullScreen();
+            return true;
+        }
+
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    // ===== 전체 화면 (F11) =====
+
+    private void ToggleFullScreen()
+    {
+        if (_isFullScreen)
+        {
+            ExitFullScreen();
+        }
+        else
+        {
+            EnterFullScreen();
+        }
+    }
+
+    private void EnterFullScreen()
+    {
+        if (_isFullScreen)
+        {
+            return;
+        }
+
+        _isFullScreen = true;
+        _prevBorderStyle = FormBorderStyle;
+        _prevWindowState = WindowState;
+
+        SuspendLayout();
+
+        // 앱 크롬(메뉴/주소줄/탭)과 탭 내부 녹화 도구 모음을 숨긴다.
+        menuStrip.Visible = false;
+        toolStrip.Visible = false;
+        tabStrip.Visible = false;
+        foreach (TabEntry t in _tabs)
+        {
+            t.Browser.SetChromeVisible(false);
+        }
+
+        // 창 프레임을 숨기고 화면 전체를 덮는다(작업표시줄 포함).
+        FormBorderStyle = FormBorderStyle.None;
+        WindowState = FormWindowState.Normal; // 재적용을 위해 초기화
+        WindowState = FormWindowState.Maximized;
+
+        ResumeLayout();
+    }
+
+    private void ExitFullScreen()
+    {
+        if (!_isFullScreen)
+        {
+            return;
+        }
+
+        _isFullScreen = false;
+
+        SuspendLayout();
+
+        FormBorderStyle = _prevBorderStyle;
+        WindowState = _prevWindowState;
+
+        menuStrip.Visible = true;
+        toolStrip.Visible = true;
+        tabStrip.Visible = true;
+        foreach (TabEntry t in _tabs)
+        {
+            t.Browser.SetChromeVisible(true);
+        }
+
+        ResumeLayout();
+    }
+
+    private async void MainForm_Load(object? sender, EventArgs e)
+    {
+        AdjustAddressBoxWidth();
+
+        try
+        {
+            string userDataFolder = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "MyTube",
+                "WebView2");
+            Directory.CreateDirectory(userDataFolder);
+
+            CoreWebView2EnvironmentOptions options = new() { AreBrowserExtensionsEnabled = true };
+            _environment = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
+
+            // 첫 탭의 WebView2가 준비될 때까지 기다린 뒤 스플래시를 닫는다.
+            (TabEntry _, Task init) = AddTabInternal(YouTubeUrl);
+            await init;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                this,
+                "WebView2 초기화에 실패했습니다.\n\n" +
+                "WebView2 런타임이 설치되어 있는지 확인해 주세요.\n\n" + ex.Message,
+                "오류", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            // 메인 창을 표시하고 스플래시를 닫는다(데스크톱이 잠깐 보이지 않도록 순서 유지).
+            Opacity = 1;
+            Activate();
+            _splash?.Close();
+            _splash?.Dispose();
+        }
+    }
+
+    // ===== 탭 관리 =====
+
+    private void CreateNewTabButton()
+    {
+        newTabButton = new Label
+        {
+            Text = "+",
+            AutoSize = false,
+            Width = LogicalToDeviceUnits(30),
+            Height = LogicalToDeviceUnits(26),
+            TextAlign = ContentAlignment.MiddleCenter,
+            Cursor = Cursors.Hand,
+            Margin = new Padding(2, 0, 0, 0),
+            Font = new Font(Font.FontFamily, 12f, FontStyle.Bold)
+        };
+        newTabButton.Click += (_, _) => AddTab(YouTubeUrl);
+        tabStrip.Controls.Add(newTabButton);
+    }
+
+    private void AddTab(string url) => AddTabInternal(url);
+
+    private (TabEntry Entry, Task Init) AddTabInternal(string url)
+    {
+        BrowserTab browser = new(_settings, _isDark) { Dock = DockStyle.Fill, Visible = false };
+        browser.UrlChanged += Browser_UrlChanged;
+        browser.TitleChanged += Browser_TitleChanged;
+        browser.RecordingPhaseChanged += Browser_RecordingPhaseChanged;
+        browser.CloseRequested += Browser_CloseRequested;
+        browser.NewTabRequested += (_, _) => AddTab(YouTubeUrl);
+        browser.FullScreenToggleRequested += (_, _) => ToggleFullScreen();
+        browser.PrevTabRequested += (_, _) => ActivateRelativeTab(-1);
+        browser.NextTabRequested += (_, _) => ActivateRelativeTab(1);
+        if (_isFullScreen)
+        {
+            browser.SetChromeVisible(false);
+        }
+
+        contentPanel.Controls.Add(browser);
+
+        Label title = new()
+        {
+            Text = "새 탭",
+            AutoSize = false,
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Padding = new Padding(LogicalToDeviceUnits(8), 0, 0, 0),
+            Cursor = Cursors.Hand
+        };
+        Label close = new()
+        {
+            Text = "×",
+            AutoSize = false,
+            Width = LogicalToDeviceUnits(24),
+            Dock = DockStyle.Right,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Cursor = Cursors.Hand,
+            Font = new Font(Font.FontFamily, 10f, FontStyle.Bold)
+        };
+        Panel header = new()
+        {
+            Width = LogicalToDeviceUnits(190),
+            Height = LogicalToDeviceUnits(26),
+            Margin = new Padding(0, 0, LogicalToDeviceUnits(3), 0)
+        };
+        header.Controls.Add(title);
+        header.Controls.Add(close);
+
+        TabEntry entry = new() { Browser = browser, Header = header, Title = title, Close = close };
+
+        void Activate(object? s, EventArgs e) => ActivateTab(entry);
+        header.Click += Activate;
+        title.Click += Activate;
+        close.Click += (_, _) => CloseTab(entry);
+
+        tabStrip.Controls.Add(header);
+        tabStrip.Controls.SetChildIndex(newTabButton, tabStrip.Controls.Count - 1); // + 는 항상 끝
+        _tabs.Add(entry);
+
+        Task init = _environment is null
+            ? Task.CompletedTask
+            : browser.InitializeAsync(_environment, url);
+        ActivateTab(entry);
+        return (entry, init);
+    }
+
+    private void ActivateTab(TabEntry entry)
+    {
+        _active = entry;
+        UpdateTabVisibility();
+        UpdateTabHeaders();
+        UpdateAddressBar();
+
+        // 활성 탭의 WebView로 키보드 포커스를 옮겨, 단축키가 올바른 탭으로 전달되게 한다.
+        // (포커스가 이전 탭에 남아 Ctrl+W 등이 엉뚱한 탭을 닫는 문제 방지.)
+        entry.Browser.FocusWeb();
+    }
+
+    /// <summary>현재 탭 기준으로 delta만큼 떨어진 탭으로 이동한다(양끝에서 순환).</summary>
+    private void ActivateRelativeTab(int delta)
+    {
+        if (_active is null || _tabs.Count < 2)
+        {
+            return;
+        }
+
+        int i = _tabs.IndexOf(_active);
+        if (i < 0)
+        {
+            return;
+        }
+
+        int n = _tabs.Count;
+        int j = ((i + delta) % n + n) % n;
+        ActivateTab(_tabs[j]);
+    }
+
+    /// <summary>
+    /// 활성 탭은 보이고 맨 앞에 둔다. 비활성 탭은 녹화/대기 중(KeepAlive)이면 숨기지 않고
+    /// 활성 탭 뒤에 두어 계속 재생·녹화되게 하고, 유휴 탭은 숨겨 재생을 멈춘다.
+    /// </summary>
+    private void UpdateTabVisibility()
+    {
+        foreach (TabEntry t in _tabs)
+        {
+            bool show = t == _active || t.Browser.KeepAlive;
+            if (t.Browser.Visible != show)
+            {
+                t.Browser.Visible = show;
+            }
+        }
+
+        _active?.Browser.BringToFront();
+    }
+
+    private void Browser_RecordingPhaseChanged(object? sender, EventArgs e) => UpdateTabVisibility();
+
+    private void Browser_CloseRequested(object? sender, EventArgs e)
+    {
+        // Ctrl+W/Ctrl+F4는 항상 '현재 선택된 탭'을 닫는다.
+        // 포커스가 다른 탭의 WebView에 남아 있어도 선택된 탭이 닫히도록 sender가 아닌 _active 기준으로 처리한다.
+        TabEntry? entry = _active
+            ?? _tabs.FirstOrDefault(t => ReferenceEquals(t.Browser, sender));
+        if (entry is not null)
+        {
+            CloseTab(entry);
+        }
+    }
+
+    private void CloseTab(TabEntry entry)
+    {
+        bool wasActive = _active == entry;
+        int index = _tabs.IndexOf(entry);
+        _tabs.Remove(entry);
+
+        tabStrip.Controls.Remove(entry.Header);
+        entry.Header.Dispose();
+        contentPanel.Controls.Remove(entry.Browser);
+        entry.Browser.Dispose();
+
+        if (_tabs.Count == 0)
+        {
+            AddTab(YouTubeUrl);
+            return;
+        }
+
+        if (wasActive)
+        {
+            ActivateTab(_tabs[Math.Min(index, _tabs.Count - 1)]);
+        }
+    }
+
+    private void Browser_UrlChanged(object? sender, EventArgs e)
+    {
+        if (ReferenceEquals(sender, _active?.Browser))
+        {
+            UpdateAddressBar();
+        }
+    }
+
+    private void Browser_TitleChanged(object? sender, EventArgs e)
+    {
+        foreach (TabEntry t in _tabs)
+        {
+            if (ReferenceEquals(t.Browser, sender))
+            {
+                t.Title.Text = t.Browser.TabTitle;
+                break;
+            }
+        }
+    }
+
+    private void UpdateAddressBar()
+    {
+        if (_active is null || addressTextBox.Focused)
+        {
+            return;
+        }
+
+        addressTextBox.Text = _active.Browser.CurrentUrl;
+    }
+
+    private void UpdateTabHeaders()
+    {
+        foreach (TabEntry t in _tabs)
+        {
+            ApplyTabHeaderTheme(t, t == _active);
+        }
+    }
+
+    private void ApplyTabHeaderTheme(TabEntry entry, bool active)
+    {
+        Color activeBg = _isDark ? DarkPalette.Surface : SystemColors.Window;
+        Color inactiveBg = _isDark ? DarkPalette.Background : SystemColors.Control;
+        Color activeText = _isDark ? DarkPalette.Text : SystemColors.ControlText;
+        Color inactiveText = _isDark ? Color.FromArgb(170, 170, 170) : Color.FromArgb(90, 90, 90);
+
+        Color bg = active ? activeBg : inactiveBg;
+        entry.Header.BackColor = bg;
+        entry.Title.BackColor = bg;
+        entry.Close.BackColor = bg;
+        entry.Title.ForeColor = active ? activeText : inactiveText;
+        entry.Close.ForeColor = active ? activeText : inactiveText;
+    }
+
+    // ===== 주소줄 =====
+
+    private void GoButton_Click(object? sender, EventArgs e) => NavigateToAddress();
+
+    private void AddressTextBox_KeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Enter)
+        {
+            NavigateToAddress();
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+        }
+    }
+
+    private void NavigateToAddress()
+    {
+        if (_active is null)
+        {
+            return;
+        }
+
+        string? url = NormalizeUrl(addressTextBox.Text);
+        if (url is null)
+        {
+            return;
+        }
+
+        _active.Browser.NavigateTo(url);
+        _active.Browser.FocusWeb();
+    }
+
+    private static string? NormalizeUrl(string raw)
+    {
+        string s = raw.Trim();
+        if (s.Length == 0)
+        {
+            return null;
+        }
+
+        if (Uri.TryCreate(s, UriKind.Absolute, out Uri? uri) &&
+            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        {
+            return uri.AbsoluteUri;
+        }
+
+        if (Uri.TryCreate("https://" + s, UriKind.Absolute, out Uri? httpsUri) && httpsUri.Host.Contains('.'))
+        {
+            return httpsUri.AbsoluteUri;
+        }
+
+        return null;
+    }
+
+    private void ToolStrip_SizeChanged(object? sender, EventArgs e) => AdjustAddressBoxWidth();
+
+    private void AdjustAddressBoxWidth()
+    {
+        int reserved = goButton.Width + goButton.Margin.Horizontal
+            + addressTextBox.Margin.Horizontal + toolStrip.Padding.Horizontal + 4;
+        int width = toolStrip.ClientSize.Width - reserved;
+        if (width < 80)
+        {
+            width = 80;
+        }
+
+        if (addressTextBox.Width != width)
+        {
+            addressTextBox.Width = width;
+        }
+    }
+
+    // ===== 메뉴 =====
+
+    private void ExitMenuItem_Click(object? sender, EventArgs e) => Close();
+
+    private void SettingsMenuItem_Click(object? sender, EventArgs e)
+    {
+        using SettingsForm form = new(_settings, _isDark);
+        form.ShowDialog(this);
+    }
+
+    private void ExtensionMenuItem_Click(object? sender, EventArgs e)
+    {
+        if (_active?.Browser.Core is not { } core)
+        {
+            return;
+        }
+
+        using ExtensionsForm form = new(core, _isDark);
+        form.ShowDialog(this);
+    }
+
+    private void AboutMenuItem_Click(object? sender, EventArgs e)
+    {
+        string version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
+        MessageBox.Show(
+            this,
+            $"MyTube\n버전 {version}\n\nWebView2로 YouTube를 호스팅하는 데스크톱 앱입니다.",
+            "정보", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    // ===== 테마 =====
+
+    private void DarkThemeMenuItem_CheckedChanged(object? sender, EventArgs e)
+    {
+        bool dark = darkThemeMenuItem.Checked;
+        ApplyChromeTheme(dark);
+        _settings.DarkTheme = dark;
+        _settings.Save();
+    }
+
+    private void PlaybackModeItem_Click(object? sender, EventArgs e)
+    {
+        PlaybackMode mode =
+            ReferenceEquals(sender, playbackYoutubeItem) ? PlaybackMode.YouTube :
+            ReferenceEquals(sender, playbackLoopItem) ? PlaybackMode.SingleLoop :
+            PlaybackMode.Single;
+
+        UpdatePlaybackChecks(mode);
+        _settings.PlaybackMode = mode;
+        _settings.Save();
+
+        foreach (TabEntry t in _tabs)
+        {
+            _ = t.Browser.SetPlaybackModeAsync(mode);
+        }
+    }
+
+    private void UpdatePlaybackChecks(PlaybackMode mode)
+    {
+        playbackYoutubeItem.Checked = mode == PlaybackMode.YouTube;
+        playbackSingleItem.Checked = mode == PlaybackMode.Single;
+        playbackLoopItem.Checked = mode == PlaybackMode.SingleLoop;
+    }
+
+    private void ApplyChromeTheme(bool dark)
+    {
+        _isDark = dark;
+
+        if (dark)
+        {
+            RadioMenuRenderer darkRenderer = new(new DarkColorTable());
+            BackColor = DarkPalette.Background;
+
+            menuStrip.Renderer = darkRenderer;
+            menuStrip.BackColor = DarkPalette.Background;
+            menuStrip.ForeColor = DarkPalette.Text;
+            ApplyMenuForeColor(menuStrip.Items, DarkPalette.Text);
+
+            toolStrip.Renderer = darkRenderer;
+            toolStrip.BackColor = DarkPalette.Background;
+            toolStrip.ForeColor = DarkPalette.Text;
+            goButton.ForeColor = DarkPalette.Text;
+            addressTextBox.BackColor = DarkPalette.Surface;
+            addressTextBox.ForeColor = DarkPalette.Text;
+
+            tabStrip.BackColor = DarkPalette.Background;
+            contentPanel.BackColor = DarkPalette.Background;
+            newTabButton.ForeColor = DarkPalette.Text;
+            newTabButton.BackColor = DarkPalette.Background;
+        }
+        else
+        {
+            RadioMenuRenderer lightRenderer = new();
+            BackColor = SystemColors.Control;
+
+            menuStrip.Renderer = lightRenderer;
+            menuStrip.BackColor = SystemColors.Control;
+            menuStrip.ForeColor = SystemColors.ControlText;
+            ApplyMenuForeColor(menuStrip.Items, SystemColors.ControlText);
+
+            toolStrip.Renderer = lightRenderer;
+            toolStrip.BackColor = SystemColors.Control;
+            toolStrip.ForeColor = SystemColors.ControlText;
+            goButton.ForeColor = SystemColors.ControlText;
+            addressTextBox.BackColor = SystemColors.Window;
+            addressTextBox.ForeColor = SystemColors.WindowText;
+
+            tabStrip.BackColor = SystemColors.Control;
+            contentPanel.BackColor = SystemColors.Control;
+            newTabButton.ForeColor = SystemColors.ControlText;
+            newTabButton.BackColor = SystemColors.Control;
+        }
+
+        UpdateTabHeaders();
+        foreach (TabEntry t in _tabs)
+        {
+            t.Browser.ApplyTheme(dark);
+        }
+
+        if (IsHandleCreated)
+        {
+            WindowTheme.Apply(Handle, dark);
+        }
+    }
+
+    private static void ApplyMenuForeColor(ToolStripItemCollection items, Color color)
+    {
+        foreach (ToolStripItem item in items)
+        {
+            item.ForeColor = color;
+            if (item is ToolStripMenuItem menuItem && menuItem.HasDropDownItems)
+            {
+                ApplyMenuForeColor(menuItem.DropDownItems, color);
+            }
+        }
+    }
+}

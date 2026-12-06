@@ -1,0 +1,34 @@
+namespace MyTube;
+
+internal static class Program
+{
+    /// <summary>
+    /// 애플리케이션의 주 진입점입니다.
+    /// </summary>
+    [STAThread]
+    static void Main(string[] args)
+    {
+        // ApplicationConfiguration.Initialize()는 csproj의
+        // ApplicationHighDpiMode(PerMonitorV2) 설정을 그대로 적용합니다.
+        ApplicationConfiguration.Initialize();
+
+        // DPI 테스트 모드: --dpitest-settings <결과파일>
+        if (args.Length > 0 && args[0] == "--dpitest-settings")
+        {
+            Environment.Exit(DpiTest.RunSettings(args.Length > 1 ? args[1] : null));
+            return;
+        }
+
+        FfmpegHelper.RegisterBinaries();
+
+        // 메인 윈도우가 준비될 때까지 스플래시 표시(메인이 준비되면 스스로 닫는다).
+        SplashForm splash = new(AppSettings.Load().DarkTheme);
+        splash.Show();
+        Application.DoEvents(); // 메시지 루프 시작 전 한 번 그려두기
+
+        Application.Run(new MainForm(splash));
+
+        // 알림용 트레이 아이콘 정리.
+        WindowsToast.Dispose();
+    }
+}

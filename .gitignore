@@ -1,0 +1,31 @@
+# === 전역 규칙 ===
+requirements.txt
+
+# === .NET 빌드 산출물 ===
+[Bb]in/
+[Oo]bj/
+publish/
+pkg/
+dist/
+*.user
+*.suo
+*.cache
+
+# === Visual Studio ===
+.vs/
+*.VC.db
+*.VC.VC.opendb
+
+# === 패키징/서명 임시 파일 ===
+*.pfx
+*.appx
+*.msix
+*.cer
+
+# === 로컬 대화/도구 로그 (공개 금지) ===
+.claude*
+.claude.conv.*
+
+# === 기타 ===
+Thumbs.db
+*.log
