@@ -8,7 +8,7 @@
         <ImplicitUsings>enable</ImplicitUsings>
         <RootNamespace>MyTube</RootNamespace>
         <AssemblyName>MyTube</AssemblyName>
-        <Version>1.0.40</Version>
+        <Version>1.0.42</Version>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
         <!-- 실행 파일(EXE) 아이콘 -->

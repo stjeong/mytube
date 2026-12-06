@@ -34,6 +34,10 @@ public partial class MainForm : Form
         InitializeComponent();
         AppIcon.Apply(this);
 
+        // 타이틀바에 버전 표시(예: "MyTube v1.0.41").
+        string version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
+        Text = $"MyTube v{version}";
+
         // 준비될 때까지 메인 창은 숨긴다(스플래시만 보이도록). 핸들은 생성되므로 WebView2 초기화 가능.
         if (_splash is not null)
         {
