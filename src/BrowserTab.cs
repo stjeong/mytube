@@ -24,6 +24,9 @@ internal sealed class BrowserTab : UserControl
     /// <summary>탭 내부(WebView2 포커스)에서 F11로 전체 화면 전환을 요청할 때 발생.</summary>
     public event EventHandler? FullScreenToggleRequested;
 
+    /// <summary>탭 내부(WebView2 포커스)에서 ESC 또는 플레이어 전체 화면 해제로 전체 화면 해제를 요청할 때 발생.</summary>
+    public event EventHandler? FullScreenExitRequested;
+
     /// <summary>탭 내부(WebView2 포커스)에서 Ctrl+PgUp으로 이전 탭 이동을 요청할 때 발생.</summary>
     public event EventHandler? PrevTabRequested;
 
@@ -127,6 +130,24 @@ internal sealed class BrowserTab : UserControl
 
         ApplyWebContentTheme(_isDark);
         Core.Navigate(initialUrl);
+    }
+
+    /// <summary>플레이어(문서) 전체 화면을 해제한다. 해제에는 사용자 활성화가 필요 없다.</summary>
+    public async Task ExitPlayerFullScreenAsync()
+    {
+        if (Core is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await Core.ExecuteScriptAsync("if (document.fullscreenElement) document.exitFullscreen();");
+        }
+        catch (Exception)
+        {
+            // 탭이 닫히는 중 등: 무시
+        }
     }
 
     /// <summary>
@@ -513,6 +534,14 @@ internal sealed class BrowserTab : UserControl
                     return;
                 }
 
+                // ESC(수식키 없음, 입력 중 아님): 'f'와 동일하게 앱 전체 화면을 해제한다.
+                // 플레이어 전체 화면은 브라우저 기본 동작으로 함께 해제된다.
+                // (브라우저 규칙상 ESC는 사용자 활성화로 인정되지 않아 전체 화면 '진입'은 불가하므로 해제만 한다.)
+                if (noMod && (k === 'Escape' || k === 'Esc' || e.keyCode === 27) && !isTyping()) {
+                    send('exit-fullscreen');
+                    return;
+                }
+
                 var type = null;
                 if (onlyCtrl && (k === 'r' || k === 'R' || e.keyCode === 82)) type = 'shortcut-record';
                 else if (onlyCtrl && (k === 'f' || k === 'F' || e.keyCode === 70)) type = 'find';
@@ -530,6 +559,12 @@ internal sealed class BrowserTab : UserControl
                     send(type);
                 }
             }, true);
+
+            // 플레이어 전체 화면 중 ESC는 브라우저가 먼저 소비해 keydown이 오지 않을 수 있다.
+            // 플레이어 전체 화면이 해제되면 앱 전체 화면도 함께 해제해 'f'와 같은 결과를 보장한다.
+            document.addEventListener('fullscreenchange', function () {
+                if (!document.fullscreenElement) send('exit-fullscreen');
+            });
         })();
         """;
 
@@ -760,6 +795,9 @@ internal sealed class BrowserTab : UserControl
                     break;
                 case "toggle-fullscreen":
                     FullScreenToggleRequested?.Invoke(this, EventArgs.Empty);
+                    break;
+                case "exit-fullscreen":
+                    FullScreenExitRequested?.Invoke(this, EventArgs.Empty);
                     break;
                 case "prev-tab":
                     PrevTabRequested?.Invoke(this, EventArgs.Empty);

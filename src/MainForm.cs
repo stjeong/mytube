@@ -19,6 +19,12 @@ public partial class MainForm : Form
     private FormBorderStyle _prevBorderStyle;
     private FormWindowState _prevWindowState;
 
+    // 전체 화면에서 화면 상단 끝에 마우스가 닿으면 표시하는 닫기(X) 버튼.
+    // WebView2가 마우스 메시지를 가져가므로 커서 위치를 짧은 주기로 확인한다.
+    private readonly System.Windows.Forms.Timer _edgeTimer = new() { Interval = 100 };
+    private FullScreenExitButton? _exitButton;
+    private bool _cursorAtTopEdge;
+
     private sealed class TabEntry
     {
         public required BrowserTab Browser { get; init; }
@@ -55,6 +61,13 @@ public partial class MainForm : Form
 
         CreateNewTabButton();
         ApplyChromeTheme(_settings.DarkTheme);
+
+        _edgeTimer.Tick += EdgeTimer_Tick;
+        FormClosed += (_, _) =>
+        {
+            _edgeTimer.Dispose();
+            _exitButton?.Dispose();
+        };
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -166,6 +179,9 @@ public partial class MainForm : Form
         WindowState = FormWindowState.Maximized;
 
         ResumeLayout();
+
+        _cursorAtTopEdge = true; // 진입 직후 커서가 이미 상단에 있어도 바로 띄우지 않는다.
+        _edgeTimer.Start();
     }
 
     private void ExitFullScreen()
@@ -176,6 +192,9 @@ public partial class MainForm : Form
         }
 
         _isFullScreen = false;
+
+        _edgeTimer.Stop();
+        _exitButton?.HideButton();
 
         SuspendLayout();
 
@@ -191,6 +210,53 @@ public partial class MainForm : Form
         }
 
         ResumeLayout();
+    }
+
+    private void EdgeTimer_Tick(object? sender, EventArgs e)
+    {
+        // 메인 창이 전경일 때만(다른 앱 사용 중엔 띄우지 않음).
+        if (!_isFullScreen || ActiveForm != this)
+        {
+            _cursorAtTopEdge = false;
+            return;
+        }
+
+        Point p = Cursor.Position;
+        Rectangle screen = Screen.FromControl(this).Bounds;
+        bool atTop = p.Y <= screen.Top + 1 && p.X >= screen.Left && p.X < screen.Right;
+
+        // 상단 끝에 '새로' 닿았을 때만 표시(머물러 있어도 5초 뒤엔 사라진다).
+        if (atTop && !_cursorAtTopEdge)
+        {
+            if (_exitButton is null)
+            {
+                _exitButton = new FullScreenExitButton();
+                _exitButton.ExitRequested += (_, _) => ExitFullScreenLikeF();
+            }
+
+            _exitButton.ShowOn(this);
+        }
+
+        _cursorAtTopEdge = atTop;
+    }
+
+    /// <summary>'f' 키로 전체 화면을 토글해 나간 것과 같은 효과: 앱과 플레이어 전체 화면을 모두 해제.</summary>
+    private void ExitFullScreenLikeF()
+    {
+        ExitFullScreen();
+        if (_active is not null)
+        {
+            _ = _active.Browser.ExitPlayerFullScreenAsync();
+        }
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        if (_exitButton is { Visible: true })
+        {
+            _exitButton.ShowOn(this);
+        }
     }
 
     private async void MainForm_Load(object? sender, EventArgs e)
@@ -260,6 +326,7 @@ public partial class MainForm : Form
         browser.CloseRequested += Browser_CloseRequested;
         browser.NewTabRequested += (_, _) => AddTab(YouTubeUrl);
         browser.FullScreenToggleRequested += (_, _) => ToggleFullScreen();
+        browser.FullScreenExitRequested += (_, _) => ExitFullScreen();
         browser.PrevTabRequested += (_, _) => ActivateRelativeTab(-1);
         browser.NextTabRequested += (_, _) => ActivateRelativeTab(1);
         if (_isFullScreen)
