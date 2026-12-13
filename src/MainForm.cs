@@ -114,6 +114,12 @@ public partial class MainForm : Form
             return true;
         }
 
+        if (keyData == (Keys.Control | Keys.N))
+        {
+            OpenNewWindow(YouTubeUrl);
+            return true;
+        }
+
         if (keyData == (Keys.Control | Keys.PageUp))
         {
             ActivateRelativeTab(-1);
@@ -351,6 +357,7 @@ public partial class MainForm : Form
         browser.RecordingPhaseChanged += Browser_RecordingPhaseChanged;
         browser.CloseRequested += Browser_CloseRequested;
         browser.NewTabRequested += (_, _) => AddTab(YouTubeUrl);
+        browser.NewWindowRequested += (_, _) => OpenNewWindow(YouTubeUrl);
         browser.OpenInNewTabRequested += (_, url) => AddTab(url);
         browser.OpenInNewWindowRequested += (_, url) => OpenNewWindow(url);
         browser.FullScreenToggleRequested += (_, _) => ToggleFullScreen();
@@ -487,7 +494,10 @@ public partial class MainForm : Form
 
         if (_tabs.Count == 0)
         {
-            AddTab(YouTubeUrl);
+            // 마지막 탭을 닫으면 이 창을 닫는다. 마지막 MyTube 창이면 MultiWindowContext가 프로세스를 끝낸다.
+            // (탭 닫기 이벤트 처리 도중이므로 창 닫기는 메시지 루프로 미룬다.)
+            _active = null;
+            BeginInvoke(Close);
             return;
         }
 
@@ -622,6 +632,10 @@ public partial class MainForm : Form
     }
 
     // ===== 메뉴 =====
+
+    private void NewTabMenuItem_Click(object? sender, EventArgs e) => AddTab(YouTubeUrl);
+
+    private void NewWindowMenuItem_Click(object? sender, EventArgs e) => OpenNewWindow(YouTubeUrl);
 
     private void ExitMenuItem_Click(object? sender, EventArgs e) => Close();
 

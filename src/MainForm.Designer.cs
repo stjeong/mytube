@@ -6,6 +6,9 @@ partial class MainForm
 
     private MenuStrip menuStrip;
     private ToolStripMenuItem fileMenuItem;
+    private ToolStripMenuItem newTabMenuItem;
+    private ToolStripMenuItem newWindowMenuItem;
+    private ToolStripSeparator fileSeparator;
     private ToolStripMenuItem exitMenuItem;
     private ToolStripMenuItem viewMenuItem;
     private ToolStripMenuItem darkThemeMenuItem;
@@ -42,6 +45,9 @@ partial class MainForm
     {
         menuStrip = new MenuStrip();
         fileMenuItem = new ToolStripMenuItem();
+        newTabMenuItem = new ToolStripMenuItem();
+        newWindowMenuItem = new ToolStripMenuItem();
+        fileSeparator = new ToolStripSeparator();
         exitMenuItem = new ToolStripMenuItem();
         viewMenuItem = new ToolStripMenuItem();
         darkThemeMenuItem = new ToolStripMenuItem();
@@ -76,9 +82,27 @@ partial class MainForm
         //
         // fileMenuItem (파일)
         //
-        fileMenuItem.DropDownItems.AddRange(new ToolStripItem[] { exitMenuItem });
+        fileMenuItem.DropDownItems.AddRange(new ToolStripItem[] { newTabMenuItem, newWindowMenuItem, fileSeparator, exitMenuItem });
         fileMenuItem.Name = "fileMenuItem";
         fileMenuItem.Text = "파일(&F)";
+        //
+        // newTabMenuItem (새 탭) — 단축키 자체는 ProcessCmdKey/주입 스크립트가 처리하므로 표시만 한다.
+        //
+        newTabMenuItem.Name = "newTabMenuItem";
+        newTabMenuItem.Text = "새 탭(&T)";
+        newTabMenuItem.ShortcutKeyDisplayString = "Ctrl+T";
+        newTabMenuItem.Click += NewTabMenuItem_Click;
+        //
+        // newWindowMenuItem (새 윈도우)
+        //
+        newWindowMenuItem.Name = "newWindowMenuItem";
+        newWindowMenuItem.Text = "새 윈도우(&N)";
+        newWindowMenuItem.ShortcutKeyDisplayString = "Ctrl+N";
+        newWindowMenuItem.Click += NewWindowMenuItem_Click;
+        //
+        // fileSeparator
+        //
+        fileSeparator.Name = "fileSeparator";
         //
         // exitMenuItem (종료)
         //

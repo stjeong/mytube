@@ -21,6 +21,9 @@ internal sealed class BrowserTab : UserControl
     /// <summary>탭 내부(WebView2 포커스)에서 Ctrl+T로 새 탭을 요청할 때 발생.</summary>
     public event EventHandler? NewTabRequested;
 
+    /// <summary>탭 내부(WebView2 포커스)에서 Ctrl+N으로 새 MyTube 창을 요청할 때 발생.</summary>
+    public event EventHandler? NewWindowRequested;
+
     /// <summary>링크 컨텍스트 메뉴의 "Open link in new tab"을 선택했을 때 발생. 인자는 링크 URL.</summary>
     public event EventHandler<string>? OpenInNewTabRequested;
 
@@ -605,6 +608,7 @@ internal sealed class BrowserTab : UserControl
                 else if (onlyCtrl && (k === 'w' || k === 'W' || e.keyCode === 87)) type = 'close-tab';
                 else if (onlyCtrl && (k === 'F4' || e.keyCode === 115)) type = 'close-tab';
                 else if (onlyCtrl && (k === 't' || k === 'T' || e.keyCode === 84)) type = 'new-tab';
+                else if (onlyCtrl && (k === 'n' || k === 'N' || e.keyCode === 78)) type = 'new-window';
                 else if (onlyCtrl && (k === 'PageUp' || e.keyCode === 33)) type = 'prev-tab';
                 else if (onlyCtrl && (k === 'PageDown' || e.keyCode === 34)) type = 'next-tab';
                 if (type) {
@@ -846,6 +850,9 @@ internal sealed class BrowserTab : UserControl
                     break;
                 case "new-tab":
                     NewTabRequested?.Invoke(this, EventArgs.Empty);
+                    break;
+                case "new-window":
+                    NewWindowRequested?.Invoke(this, EventArgs.Empty);
                     break;
                 case "toggle-fullscreen":
                     FullScreenToggleRequested?.Invoke(this, EventArgs.Empty);
