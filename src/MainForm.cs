@@ -9,11 +9,15 @@ public partial class MainForm : Form
     private readonly AppSettings _settings = AppSettings.Load();
     private bool _isDark;
 
+    // WebView2 환경은 모든 MyTube 창이 공유한다(같은 사용자 데이터 폴더/브라우저 프로세스).
+    private static Task<CoreWebView2Environment>? s_environmentTask;
+
     private CoreWebView2Environment? _environment;
     private readonly List<TabEntry> _tabs = new();
     private TabEntry? _active;
     private Label newTabButton = null!;
     private readonly SplashForm? _splash;
+    private readonly string _initialUrl;
 
     private bool _isFullScreen;
     private FormBorderStyle _prevBorderStyle;
@@ -33,9 +37,10 @@ public partial class MainForm : Form
         public required Label Close { get; init; }
     }
 
-    internal MainForm(SplashForm? splash = null)
+    internal MainForm(SplashForm? splash = null, string? initialUrl = null)
     {
         _splash = splash;
+        _initialUrl = string.IsNullOrEmpty(initialUrl) ? YouTubeUrl : initialUrl;
 
         InitializeComponent();
         AppIcon.Apply(this);
@@ -265,17 +270,10 @@ public partial class MainForm : Form
 
         try
         {
-            string userDataFolder = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "MyTube",
-                "WebView2");
-            Directory.CreateDirectory(userDataFolder);
-
-            CoreWebView2EnvironmentOptions options = new() { AreBrowserExtensionsEnabled = true };
-            _environment = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
+            _environment = await (s_environmentTask ??= CreateEnvironmentAsync());
 
             // 첫 탭의 WebView2가 준비될 때까지 기다린 뒤 스플래시를 닫는다.
-            (TabEntry _, Task init) = AddTabInternal(YouTubeUrl);
+            (TabEntry _, Task init) = AddTabInternal(_initialUrl);
             await init;
         }
         catch (Exception ex)
@@ -294,6 +292,34 @@ public partial class MainForm : Form
             _splash?.Close();
             _splash?.Dispose();
         }
+    }
+
+    private static Task<CoreWebView2Environment> CreateEnvironmentAsync()
+    {
+        string userDataFolder = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "MyTube",
+            "WebView2");
+        Directory.CreateDirectory(userDataFolder);
+
+        CoreWebView2EnvironmentOptions options = new() { AreBrowserExtensionsEnabled = true };
+        return CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
+    }
+
+    /// <summary>링크를 새 MyTube 창으로 연다("Open link in new window").</summary>
+    private void OpenNewWindow(string url)
+    {
+        MainForm window = new(initialUrl: url);
+
+        // 일반 창 상태면 현재 창과 같은 크기로 살짝 비켜서 띄운다.
+        if (WindowState == FormWindowState.Normal && !_isFullScreen)
+        {
+            int offset = LogicalToDeviceUnits(30);
+            window.StartPosition = FormStartPosition.Manual;
+            window.Bounds = new Rectangle(Left + offset, Top + offset, Width, Height);
+        }
+
+        window.Show();
     }
 
     // ===== 탭 관리 =====
@@ -325,6 +351,8 @@ public partial class MainForm : Form
         browser.RecordingPhaseChanged += Browser_RecordingPhaseChanged;
         browser.CloseRequested += Browser_CloseRequested;
         browser.NewTabRequested += (_, _) => AddTab(YouTubeUrl);
+        browser.OpenInNewTabRequested += (_, url) => AddTab(url);
+        browser.OpenInNewWindowRequested += (_, url) => OpenNewWindow(url);
         browser.FullScreenToggleRequested += (_, _) => ToggleFullScreen();
         browser.FullScreenExitRequested += (_, _) => ExitFullScreen();
         browser.PrevTabRequested += (_, _) => ActivateRelativeTab(-1);

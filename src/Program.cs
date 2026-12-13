@@ -30,9 +30,34 @@ internal static class Program
         splash.Show();
         Application.DoEvents(); // 메시지 루프 시작 전 한 번 그려두기
 
-        Application.Run(new MainForm(splash));
+        // "Open link in new window"로 MyTube 창이 여러 개일 수 있으므로,
+        // 마지막 MyTube 창이 닫힐 때 앱을 끝낸다.
+        Application.Run(new MultiWindowContext(new MainForm(splash)));
 
         // 알림용 트레이 아이콘 정리.
         WindowsToast.Dispose();
+    }
+
+    /// <summary>
+    /// 주 창이 닫혀도 다른 MyTube 창이 남아 있으면 그 창을 새 주 창으로 삼아 계속 실행한다.
+    /// </summary>
+    private sealed class MultiWindowContext : ApplicationContext
+    {
+        public MultiWindowContext(Form main) : base(main)
+        {
+        }
+
+        protected override void OnMainFormClosed(object? sender, EventArgs e)
+        {
+            MainForm? next = Application.OpenForms.OfType<MainForm>()
+                .FirstOrDefault(f => !ReferenceEquals(f, sender) && !f.IsDisposed);
+            if (next is not null)
+            {
+                MainForm = next;
+                return;
+            }
+
+            base.OnMainFormClosed(sender, e);
+        }
     }
 }

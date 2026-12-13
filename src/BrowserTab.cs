@@ -21,6 +21,12 @@ internal sealed class BrowserTab : UserControl
     /// <summary>탭 내부(WebView2 포커스)에서 Ctrl+T로 새 탭을 요청할 때 발생.</summary>
     public event EventHandler? NewTabRequested;
 
+    /// <summary>링크 컨텍스트 메뉴의 "Open link in new tab"을 선택했을 때 발생. 인자는 링크 URL.</summary>
+    public event EventHandler<string>? OpenInNewTabRequested;
+
+    /// <summary>링크 컨텍스트 메뉴의 "Open link in new window"를 선택했을 때 발생. 인자는 링크 URL.</summary>
+    public event EventHandler<string>? OpenInNewWindowRequested;
+
     /// <summary>탭 내부(WebView2 포커스)에서 F11로 전체 화면 전환을 요청할 때 발생.</summary>
     public event EventHandler? FullScreenToggleRequested;
 
@@ -116,6 +122,7 @@ internal sealed class BrowserTab : UserControl
         Core.DocumentTitleChanged += (_, _) => TitleChanged?.Invoke(this, EventArgs.Empty);
         Core.DownloadStarting += CoreWebView2_DownloadStarting;
         Core.WebMessageReceived += CoreWebView2_WebMessageReceived;
+        Core.ContextMenuRequested += CoreWebView2_ContextMenuRequested;
 
         // Ctrl+R 등 단축키를 쓰기 위해 브라우저 가속키를 끄고 키 리스너를 주입.
         Core.Settings.AreBrowserAcceleratorKeysEnabled = false;
@@ -130,6 +137,53 @@ internal sealed class BrowserTab : UserControl
 
         ApplyWebContentTheme(_isDark);
         Core.Navigate(initialUrl);
+    }
+
+    /// <summary>
+    /// 링크 위 컨텍스트 메뉴에 "Open link in new tab"을 "Open link in new window" 바로 위에 추가한다.
+    /// 선택하면 MyTube의 새 탭으로 연다.
+    /// </summary>
+    private void CoreWebView2_ContextMenuRequested(object? sender, CoreWebView2ContextMenuRequestedEventArgs e)
+    {
+        CoreWebView2ContextMenuTarget target = e.ContextMenuTarget;
+        if (!target.HasLinkUri || string.IsNullOrEmpty(target.LinkUri) || Core is null)
+        {
+            return;
+        }
+
+        string uri = target.LinkUri;
+        IList<CoreWebView2ContextMenuItem> items = e.MenuItems;
+
+        int index = -1;
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (items[i].Name == "openLinkInNewWindow")
+            {
+                index = i;
+                break;
+            }
+        }
+
+        // 메뉴 선택 콜백은 웹 이벤트 처리 중이므로, UI 작업(탭/창 생성)은 메시지 루프로 미룬다.
+        CoreWebView2ContextMenuItem newTab = Core.Environment.CreateContextMenuItem(
+            "Open link in new tab", null, CoreWebView2ContextMenuItemKind.Command);
+        newTab.CustomItemSelected += (_, _) => BeginInvoke(() => OpenInNewTabRequested?.Invoke(this, uri));
+
+        if (index < 0)
+        {
+            items.Insert(0, newTab);
+            return;
+        }
+
+        // 기본 "Open link in new window"(WebView2 팝업 창)를 같은 이름의 항목으로 바꿔 MyTube 새 창으로 연다.
+        string label = items[index].Label;
+        CoreWebView2ContextMenuItem newWindow = Core.Environment.CreateContextMenuItem(
+            string.IsNullOrEmpty(label) ? "Open link in new window" : label, null, CoreWebView2ContextMenuItemKind.Command);
+        newWindow.CustomItemSelected += (_, _) => BeginInvoke(() => OpenInNewWindowRequested?.Invoke(this, uri));
+
+        items.RemoveAt(index);
+        items.Insert(index, newWindow);
+        items.Insert(index, newTab);
     }
 
     /// <summary>플레이어(문서) 전체 화면을 해제한다. 해제에는 사용자 활성화가 필요 없다.</summary>
