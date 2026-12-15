@@ -189,6 +189,34 @@ internal sealed class BrowserTab : UserControl
         items.Insert(index, newTab);
     }
 
+    /// <summary>
+    /// 페이지에 'f' 키 입력을 보내 'f' 키를 누른 것과 같은 효과(앱 + 플레이어 전체 화면 토글)를 낸다.
+    /// DevTools 입력 이벤트는 실제 사용자 입력으로 취급되어 플레이어 전체 화면 진입도 허용된다.
+    /// </summary>
+    public async Task PressFullScreenKeyAsync()
+    {
+        if (Core is null)
+        {
+            return;
+        }
+
+        try
+        {
+            // 입력창에 포커스가 있으면 'f'가 입력되어 버리므로 먼저 포커스를 뺀다.
+            await Core.ExecuteScriptAsync(
+                "(function(){var el=document.activeElement;if(!el)return;var t=(el.tagName||'').toUpperCase();" +
+                "if(t==='INPUT'||t==='TEXTAREA'||t==='SELECT'||el.isContentEditable)el.blur();})();");
+            await Core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",
+                """{"type":"keyDown","key":"f","code":"KeyF","text":"f","unmodifiedText":"f","windowsVirtualKeyCode":70,"nativeVirtualKeyCode":70}""");
+            await Core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",
+                """{"type":"keyUp","key":"f","code":"KeyF","windowsVirtualKeyCode":70,"nativeVirtualKeyCode":70}""");
+        }
+        catch (Exception)
+        {
+            // 탭이 닫히는 중 등: 무시
+        }
+    }
+
     /// <summary>플레이어(문서) 전체 화면을 해제한다. 해제에는 사용자 활성화가 필요 없다.</summary>
     public async Task ExitPlayerFullScreenAsync()
     {

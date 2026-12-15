@@ -32,7 +32,7 @@ internal static class Program
 
         // "Open link in new window"로 MyTube 창이 여러 개일 수 있으므로,
         // 마지막 MyTube 창이 닫힐 때 앱을 끝낸다.
-        Application.Run(new MultiWindowContext(new MainForm(splash)));
+        Application.Run(new MultiWindowContext(new MainForm(splash, restoreSession: true)));
 
         // 알림용 트레이 아이콘 정리.
         WindowsToast.Dispose();

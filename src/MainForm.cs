@@ -18,6 +18,7 @@ public partial class MainForm : Form
     private Label newTabButton = null!;
     private readonly SplashForm? _splash;
     private readonly string _initialUrl;
+    private readonly bool _restoreSession;
 
     private bool _isFullScreen;
     private FormBorderStyle _prevBorderStyle;
@@ -29,6 +30,10 @@ public partial class MainForm : Form
     private FullScreenExitButton? _exitButton;
     private bool _cursorAtTopEdge;
 
+    // 탭 머리글 우클릭 메뉴(모든 탭이 공유). _menuTab은 메뉴를 연 탭.
+    private readonly ContextMenuStrip _tabMenu = new();
+    private TabEntry? _menuTab;
+
     private sealed class TabEntry
     {
         public required BrowserTab Browser { get; init; }
@@ -37,10 +42,12 @@ public partial class MainForm : Form
         public required Label Close { get; init; }
     }
 
-    internal MainForm(SplashForm? splash = null, string? initialUrl = null)
+    /// <param name="restoreSession">true면 지난 종료 때의 탭들을 복원한다(앱 시작 시 첫 창).</param>
+    internal MainForm(SplashForm? splash = null, string? initialUrl = null, bool restoreSession = false)
     {
         _splash = splash;
         _initialUrl = string.IsNullOrEmpty(initialUrl) ? YouTubeUrl : initialUrl;
+        _restoreSession = restoreSession;
 
         InitializeComponent();
         AppIcon.Apply(this);
@@ -65,13 +72,19 @@ public partial class MainForm : Form
         UpdatePlaybackChecks(_settings.PlaybackMode);
 
         CreateNewTabButton();
+        CreateTabMenu();
         ApplyChromeTheme(_settings.DarkTheme);
 
         _edgeTimer.Tick += EdgeTimer_Tick;
+
+        // 닫힐 때 이 창의 탭들과 현재 탭을 기억한다(마지막으로 닫힌 창 기준).
+        // 마지막 탭을 닫아 창이 닫힌 경우엔 빈 목록이 저장되어 다음 실행은 홈으로 시작한다.
+        FormClosing += (_, _) => SaveSession();
         FormClosed += (_, _) =>
         {
             _edgeTimer.Dispose();
             _exitButton?.Dispose();
+            _tabMenu.Dispose();
         };
     }
 
@@ -278,9 +291,8 @@ public partial class MainForm : Form
         {
             _environment = await (s_environmentTask ??= CreateEnvironmentAsync());
 
-            // 첫 탭의 WebView2가 준비될 때까지 기다린 뒤 스플래시를 닫는다.
-            (TabEntry _, Task init) = AddTabInternal(_initialUrl);
-            await init;
+            // 현재 탭의 WebView2가 준비될 때까지 기다린 뒤 스플래시를 닫는다.
+            await OpenInitialTabsAsync();
         }
         catch (Exception ex)
         {
@@ -298,6 +310,53 @@ public partial class MainForm : Form
             _splash?.Close();
             _splash?.Dispose();
         }
+    }
+
+    /// <summary>
+    /// 첫 탭(들)을 연다. 세션 복원이면 지난번 탭들을 순서대로 열고 현재 탭을 다시 선택한다.
+    /// 반환 작업은 현재 탭의 WebView2 초기화가 끝나면 완료된다.
+    /// </summary>
+    private Task OpenInitialTabsAsync()
+    {
+        SessionState? session = _restoreSession ? SessionState.Load() : null;
+        if (session is null || session.Urls.Count == 0)
+        {
+            return AddTabInternal(_initialUrl).Init;
+        }
+
+        List<(TabEntry Entry, Task Init)> opened = new();
+        foreach (string url in session.Urls)
+        {
+            opened.Add(AddTabInternal(url));
+        }
+
+        (TabEntry active, Task activeInit) = opened[Math.Clamp(session.ActiveIndex, 0, opened.Count - 1)];
+        ActivateTab(active);
+        return activeInit;
+    }
+
+    private void SaveSession()
+    {
+        SessionState state = new();
+        int activeIndex = 0;
+        foreach (TabEntry t in _tabs)
+        {
+            string url = t.Browser.CurrentUrl;
+            if (!SessionState.IsRestorable(url))
+            {
+                continue;
+            }
+
+            if (ReferenceEquals(t, _active))
+            {
+                activeIndex = state.Urls.Count;
+            }
+
+            state.Urls.Add(url);
+        }
+
+        state.ActiveIndex = activeIndex;
+        state.Save();
     }
 
     private static Task<CoreWebView2Environment> CreateEnvironmentAsync()
@@ -345,6 +404,54 @@ public partial class MainForm : Form
         };
         newTabButton.Click += (_, _) => AddTab(YouTubeUrl);
         tabStrip.Controls.Add(newTabButton);
+    }
+
+    private void CreateTabMenu()
+    {
+        // 단축키는 기존 처리(ProcessCmdKey/주입 스크립트)가 맡으므로 표시만 한다.
+        ToolStripMenuItem close = new("Close") { ShortcutKeyDisplayString = "Ctrl+W" };
+        ToolStripMenuItem fullScreen = new("Full screen") { ShortcutKeyDisplayString = "F" };
+
+        // 메뉴가 닫힌 뒤 실행되도록 메시지 루프로 미룬다(탭/메뉴 소유 컨트롤 정리와 겹치지 않게).
+        close.Click += (_, _) =>
+        {
+            TabEntry? entry = _menuTab;
+            if (entry is not null)
+            {
+                BeginInvoke(() =>
+                {
+                    if (_tabs.Contains(entry))
+                    {
+                        CloseTab(entry);
+                    }
+                });
+            }
+        };
+        fullScreen.Click += (_, _) =>
+        {
+            TabEntry? entry = _menuTab;
+            if (entry is not null)
+            {
+                BeginInvoke(() =>
+                {
+                    if (_tabs.Contains(entry))
+                    {
+                        // 해당 탭을 현재 탭으로 만든 뒤 'f' 키와 같은 효과를 낸다.
+                        ActivateTab(entry);
+                        _ = entry.Browser.PressFullScreenKeyAsync();
+                    }
+                });
+            }
+        };
+
+        _tabMenu.Items.AddRange(new ToolStripItem[] { close, fullScreen });
+        _tabMenu.Opening += (_, e) =>
+        {
+            Control? source = _tabMenu.SourceControl;
+            _menuTab = _tabs.FirstOrDefault(t =>
+                ReferenceEquals(t.Header, source) || ReferenceEquals(t.Title, source) || ReferenceEquals(t.Close, source));
+            e.Cancel = _menuTab is null;
+        };
     }
 
     private void AddTab(string url) => AddTabInternal(url);
@@ -399,6 +506,9 @@ public partial class MainForm : Form
         };
         header.Controls.Add(title);
         header.Controls.Add(close);
+        header.ContextMenuStrip = _tabMenu;
+        title.ContextMenuStrip = _tabMenu;
+        close.ContextMenuStrip = _tabMenu;
 
         TabEntry entry = new() { Browser = browser, Header = header, Title = title, Close = close };
 
@@ -728,6 +838,11 @@ public partial class MainForm : Form
             menuStrip.ForeColor = DarkPalette.Text;
             ApplyMenuForeColor(menuStrip.Items, DarkPalette.Text);
 
+            _tabMenu.Renderer = darkRenderer;
+            _tabMenu.BackColor = DarkPalette.Background;
+            _tabMenu.ForeColor = DarkPalette.Text;
+            ApplyMenuForeColor(_tabMenu.Items, DarkPalette.Text);
+
             toolStrip.Renderer = darkRenderer;
             toolStrip.BackColor = DarkPalette.Background;
             toolStrip.ForeColor = DarkPalette.Text;
@@ -749,6 +864,11 @@ public partial class MainForm : Form
             menuStrip.BackColor = SystemColors.Control;
             menuStrip.ForeColor = SystemColors.ControlText;
             ApplyMenuForeColor(menuStrip.Items, SystemColors.ControlText);
+
+            _tabMenu.Renderer = lightRenderer;
+            _tabMenu.BackColor = SystemColors.Control;
+            _tabMenu.ForeColor = SystemColors.ControlText;
+            ApplyMenuForeColor(_tabMenu.Items, SystemColors.ControlText);
 
             toolStrip.Renderer = lightRenderer;
             toolStrip.BackColor = SystemColors.Control;
