@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Web.WebView2.Core;
 
 namespace MyTube;
@@ -34,6 +35,37 @@ public partial class MainForm : Form
     private readonly ContextMenuStrip _tabMenu = new();
     private TabEntry? _menuTab;
 
+    // 창 간 도킹: 최초 생성된 창을 '메인'으로 삼는다. 메인이 아닌 창은 제목바 시스템 메뉴에
+    // "Docking to Main Window"를 추가하고, 선택하면 그 창의 탭을 메인 창으로 되돌린다.
+    private static MainForm? s_primary;
+    private readonly bool _detached;   // 탭 분리로 만들어진(초기 탭을 열지 않는) 창
+    private bool _suppressSave;        // 도킹으로 비워져 닫히는 창은 세션을 저장하지 않는다
+
+    // 제목바 시스템 메뉴에 추가하는 도킹 명령 id(하위 4비트는 시스템이 쓰므로 16의 배수).
+    private const int DockCommandId = 0x1EE0;
+    private const int WM_SYSCOMMAND = 0x0112;
+    private const int WM_NCLBUTTONDOWN = 0x00A1;
+    private const int HTCAPTION = 2;
+    private const int MF_STRING = 0x0000;
+    private const int MF_SEPARATOR = 0x0800;
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetSystemMenu(IntPtr hWnd, bool bRevert);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool AppendMenu(IntPtr hMenu, int uFlags, int uIDNewItem, string? lpNewItem);
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    // 탭 머리글 드래그로 순서 변경/창 분리.
+    private TabEntry? _dragEntry;
+    private Point _dragStartScreen;
+    private bool _dragging;
+
     private sealed class TabEntry
     {
         public required BrowserTab Browser { get; init; }
@@ -43,11 +75,16 @@ public partial class MainForm : Form
     }
 
     /// <param name="restoreSession">true면 지난 종료 때의 탭들을 복원한다(앱 시작 시 첫 창).</param>
-    internal MainForm(SplashForm? splash = null, string? initialUrl = null, bool restoreSession = false)
+    /// <param name="detached">true면 초기 탭을 열지 않는다(탭 분리로 생성되어 곧 탭을 넘겨받는 창).</param>
+    internal MainForm(SplashForm? splash = null, string? initialUrl = null, bool restoreSession = false, bool detached = false)
     {
+        // 최초로 생성되는 창을 '메인 창'으로 기억한다(도킹 대상).
+        s_primary ??= this;
+
         _splash = splash;
         _initialUrl = string.IsNullOrEmpty(initialUrl) ? YouTubeUrl : initialUrl;
         _restoreSession = restoreSession;
+        _detached = detached;
 
         InitializeComponent();
         AppIcon.Apply(this);
@@ -79,9 +116,22 @@ public partial class MainForm : Form
 
         // 닫힐 때 이 창의 탭들과 현재 탭을 기억한다(마지막으로 닫힌 창 기준).
         // 마지막 탭을 닫아 창이 닫힌 경우엔 빈 목록이 저장되어 다음 실행은 홈으로 시작한다.
-        FormClosing += (_, _) => SaveSession();
+        FormClosing += (_, _) =>
+        {
+            if (!_suppressSave)
+            {
+                SaveSession();
+            }
+        };
         FormClosed += (_, _) =>
         {
+            // 메인 창이 닫히면 남아 있는 다른 창을 새 메인으로 승격한다(도킹 대상 유지).
+            if (ReferenceEquals(s_primary, this))
+            {
+                s_primary = Application.OpenForms.OfType<MainForm>()
+                    .FirstOrDefault(f => !ReferenceEquals(f, this) && !f.IsDisposed);
+            }
+
             _edgeTimer.Dispose();
             _exitButton?.Dispose();
             _tabMenu.Dispose();
@@ -92,6 +142,29 @@ public partial class MainForm : Form
     {
         base.OnHandleCreated(e);
         WindowTheme.Apply(Handle, _isDark);
+
+        // 메인이 아닌 창은 제목바 시스템 메뉴에 "Docking to Main Window"를 추가한다.
+        if (!ReferenceEquals(s_primary, this))
+        {
+            IntPtr sysMenu = GetSystemMenu(Handle, false);
+            if (sysMenu != IntPtr.Zero)
+            {
+                AppendMenu(sysMenu, MF_SEPARATOR, 0, null);
+                AppendMenu(sysMenu, MF_STRING, DockCommandId, "Docking to Main Window");
+            }
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        // 제목바 시스템 메뉴의 "Docking to Main Window" 선택 처리.
+        if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam & 0xFFF0) == DockCommandId)
+        {
+            DockAllTabsToMain();
+            return;
+        }
+
+        base.WndProc(ref m);
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -291,8 +364,12 @@ public partial class MainForm : Form
         {
             _environment = await (s_environmentTask ??= CreateEnvironmentAsync());
 
-            // 현재 탭의 WebView2가 준비될 때까지 기다린 뒤 스플래시를 닫는다.
-            await OpenInitialTabsAsync();
+            // 분리로 생성된 창은 넘겨받을 탭이 있으므로 초기 탭을 열지 않는다.
+            if (!_detached)
+            {
+                // 현재 탭의 WebView2가 준비될 때까지 기다린 뒤 스플래시를 닫는다.
+                await OpenInitialTabsAsync();
+            }
         }
         catch (Exception ex)
         {
@@ -459,18 +536,24 @@ public partial class MainForm : Form
     private (TabEntry Entry, Task Init) AddTabInternal(string url)
     {
         BrowserTab browser = new(_settings, _isDark) { Dock = DockStyle.Fill, Visible = false };
-        browser.UrlChanged += Browser_UrlChanged;
-        browser.TitleChanged += Browser_TitleChanged;
-        browser.RecordingPhaseChanged += Browser_RecordingPhaseChanged;
-        browser.CloseRequested += Browser_CloseRequested;
-        browser.NewTabRequested += (_, _) => AddTab(YouTubeUrl);
-        browser.NewWindowRequested += (_, _) => OpenNewWindow(YouTubeUrl);
-        browser.OpenInNewTabRequested += (_, url) => AddTab(url);
-        browser.OpenInNewWindowRequested += (_, url) => OpenNewWindow(url);
-        browser.FullScreenToggleRequested += (_, _) => ToggleFullScreen();
-        browser.FullScreenExitRequested += (_, _) => ExitFullScreen();
-        browser.PrevTabRequested += (_, _) => ActivateRelativeTab(-1);
-        browser.NextTabRequested += (_, _) => ActivateRelativeTab(1);
+        TabEntry entry = AttachTab(browser);
+
+        Task init = _environment is null
+            ? Task.CompletedTask
+            : browser.InitializeAsync(_environment, url);
+        ActivateTab(entry);
+        return (entry, init);
+    }
+
+    /// <summary>
+    /// 이미 만들어진(또는 다른 창에서 넘어온) <paramref name="browser"/>를 이 창의 탭으로 붙인다.
+    /// 이벤트 구독, 콘텐츠 패널/탭 머리글 추가, 드래그 배선을 담당한다. 초기화·활성화는 호출자가 한다.
+    /// </summary>
+    private TabEntry AttachTab(BrowserTab browser)
+    {
+        SubscribeBrowser(browser);
+        browser.Dock = DockStyle.Fill;
+        browser.Visible = false;
         if (_isFullScreen)
         {
             browser.SetChromeVisible(false);
@@ -517,15 +600,272 @@ public partial class MainForm : Form
         title.Click += Activate;
         close.Click += (_, _) => CloseTab(entry);
 
+        // 드래그로 순서 변경/창 분리(머리글 패널과 제목 레이블에서 끌 수 있게 한다).
+        header.MouseDown += TabHeader_MouseDown;
+        header.MouseMove += TabHeader_MouseMove;
+        header.MouseUp += TabHeader_MouseUp;
+        title.MouseDown += TabHeader_MouseDown;
+        title.MouseMove += TabHeader_MouseMove;
+        title.MouseUp += TabHeader_MouseUp;
+
         tabStrip.Controls.Add(header);
         tabStrip.Controls.SetChildIndex(newTabButton, tabStrip.Controls.Count - 1); // + 는 항상 끝
         _tabs.Add(entry);
 
-        Task init = _environment is null
-            ? Task.CompletedTask
-            : browser.InitializeAsync(_environment, url);
+        // 넘겨받은 탭이면 제목을 즉시 반영한다.
+        if (browser.Core is not null)
+        {
+            title.Text = browser.TabTitle;
+        }
+
+        return entry;
+    }
+
+    private void SubscribeBrowser(BrowserTab browser)
+    {
+        browser.UrlChanged += Browser_UrlChanged;
+        browser.TitleChanged += Browser_TitleChanged;
+        browser.RecordingPhaseChanged += Browser_RecordingPhaseChanged;
+        browser.CloseRequested += Browser_CloseRequested;
+        browser.NewTabRequested += Browser_NewTabRequested;
+        browser.NewWindowRequested += Browser_NewWindowRequested;
+        browser.OpenInNewTabRequested += Browser_OpenInNewTabRequested;
+        browser.OpenInNewWindowRequested += Browser_OpenInNewWindowRequested;
+        browser.FullScreenToggleRequested += Browser_FullScreenToggleRequested;
+        browser.FullScreenExitRequested += Browser_FullScreenExitRequested;
+        browser.PrevTabRequested += Browser_PrevTabRequested;
+        browser.NextTabRequested += Browser_NextTabRequested;
+    }
+
+    private void UnsubscribeBrowser(BrowserTab browser)
+    {
+        browser.UrlChanged -= Browser_UrlChanged;
+        browser.TitleChanged -= Browser_TitleChanged;
+        browser.RecordingPhaseChanged -= Browser_RecordingPhaseChanged;
+        browser.CloseRequested -= Browser_CloseRequested;
+        browser.NewTabRequested -= Browser_NewTabRequested;
+        browser.NewWindowRequested -= Browser_NewWindowRequested;
+        browser.OpenInNewTabRequested -= Browser_OpenInNewTabRequested;
+        browser.OpenInNewWindowRequested -= Browser_OpenInNewWindowRequested;
+        browser.FullScreenToggleRequested -= Browser_FullScreenToggleRequested;
+        browser.FullScreenExitRequested -= Browser_FullScreenExitRequested;
+        browser.PrevTabRequested -= Browser_PrevTabRequested;
+        browser.NextTabRequested -= Browser_NextTabRequested;
+    }
+
+    private void Browser_NewTabRequested(object? sender, EventArgs e) => AddTab(YouTubeUrl);
+    private void Browser_NewWindowRequested(object? sender, EventArgs e) => OpenNewWindow(YouTubeUrl);
+    private void Browser_OpenInNewTabRequested(object? sender, string url) => AddTab(url);
+    private void Browser_OpenInNewWindowRequested(object? sender, string url) => OpenNewWindow(url);
+    private void Browser_FullScreenToggleRequested(object? sender, EventArgs e) => ToggleFullScreen();
+    private void Browser_FullScreenExitRequested(object? sender, EventArgs e) => ExitFullScreen();
+    private void Browser_PrevTabRequested(object? sender, EventArgs e) => ActivateRelativeTab(-1);
+    private void Browser_NextTabRequested(object? sender, EventArgs e) => ActivateRelativeTab(1);
+
+    // ===== 탭 드래그: 순서 변경 / 창 분리 / 도킹 =====
+
+    private TabEntry? FindEntryByHeaderControl(object? control) =>
+        _tabs.FirstOrDefault(t =>
+            ReferenceEquals(t.Header, control) || ReferenceEquals(t.Title, control) || ReferenceEquals(t.Close, control));
+
+    private void TabHeader_MouseDown(object? sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left)
+        {
+            return;
+        }
+
+        TabEntry? entry = FindEntryByHeaderControl(sender);
+        if (entry is null)
+        {
+            return;
+        }
+
+        _dragEntry = entry;
+        _dragStartScreen = Cursor.Position;
+        _dragging = false;
         ActivateTab(entry);
-        return (entry, init);
+    }
+
+    private void TabHeader_MouseMove(object? sender, MouseEventArgs e)
+    {
+        if (_dragEntry is null || (e.Button & MouseButtons.Left) == 0)
+        {
+            return;
+        }
+
+        Point now = Cursor.Position;
+        if (!_dragging)
+        {
+            Size threshold = SystemInformation.DragSize;
+            if (Math.Abs(now.X - _dragStartScreen.X) < threshold.Width
+                && Math.Abs(now.Y - _dragStartScreen.Y) < threshold.Height)
+            {
+                return;
+            }
+
+            _dragging = true;
+        }
+
+        // 탭 영역(여유 포함)을 벗어나면 별도 창으로 분리한다(탭이 2개 이상일 때만).
+        Rectangle stripScreen = tabStrip.RectangleToScreen(tabStrip.ClientRectangle);
+        int margin = LogicalToDeviceUnits(48);
+        Rectangle detachZone = Rectangle.Inflate(stripScreen, margin, margin);
+        if (!detachZone.Contains(now) && _tabs.Count >= 2)
+        {
+            TabEntry entry = _dragEntry;
+            EndDrag(sender);
+            DetachTabToWindow(entry, now);
+            return;
+        }
+
+        ReorderDuringDrag(now);
+    }
+
+    private void TabHeader_MouseUp(object? sender, MouseEventArgs e) => EndDrag(sender);
+
+    private void EndDrag(object? sender)
+    {
+        if (sender is Control c)
+        {
+            c.Capture = false;
+        }
+
+        _dragEntry = null;
+        _dragging = false;
+    }
+
+    /// <summary>드래그 중 커서 X 위치에 맞춰 드래그 중인 탭의 순서를 즉시 바꾼다.</summary>
+    private void ReorderDuringDrag(Point screen)
+    {
+        if (_dragEntry is null)
+        {
+            return;
+        }
+
+        Point local = tabStrip.PointToClient(screen);
+        int target = _tabs.Count - 1;
+        for (int i = 0; i < _tabs.Count; i++)
+        {
+            Control h = _tabs[i].Header;
+            if (local.X < h.Left + h.Width / 2)
+            {
+                target = i;
+                break;
+            }
+        }
+
+        int current = _tabs.IndexOf(_dragEntry);
+        if (current < 0 || current == target)
+        {
+            return;
+        }
+
+        _tabs.RemoveAt(current);
+        _tabs.Insert(target, _dragEntry);
+
+        tabStrip.SuspendLayout();
+        for (int i = 0; i < _tabs.Count; i++)
+        {
+            tabStrip.Controls.SetChildIndex(_tabs[i].Header, i);
+        }
+
+        tabStrip.Controls.SetChildIndex(newTabButton, _tabs.Count); // + 는 항상 끝
+        tabStrip.ResumeLayout();
+    }
+
+    /// <summary>이 창에서 <paramref name="entry"/>를 떼어내(브라우저는 유지) 새 창으로 옮긴다.</summary>
+    private void DetachTabToWindow(TabEntry entry, Point screenCursor)
+    {
+        BrowserTab browser = entry.Browser;
+        bool wasActive = ReferenceEquals(_active, entry);
+        int index = _tabs.IndexOf(entry);
+
+        // 이 창에서 분리(브라우저는 Dispose하지 않는다).
+        _tabs.Remove(entry);
+        UnsubscribeBrowser(browser);
+        tabStrip.Controls.Remove(entry.Header);
+        entry.Header.Dispose();              // 머리글 컨트롤은 창마다 새로 만들므로 폐기
+        contentPanel.Controls.Remove(browser);
+
+        // 새 창을 커서 근처에 띄우고(제목바가 커서 아래 오도록), 브라우저를 넘긴다.
+        MainForm window = new(detached: true)
+        {
+            StartPosition = FormStartPosition.Manual,
+            Size = Size
+        };
+        window.Location = new Point(screenCursor.X - LogicalToDeviceUnits(90), screenCursor.Y - LogicalToDeviceUnits(12));
+        window.Show();
+        window.AdoptTab(browser);
+
+        // 남은 탭 정리.
+        if (wasActive && _tabs.Count > 0)
+        {
+            ActivateTab(_tabs[Math.Min(index, _tabs.Count - 1)]);
+        }
+
+        // 사용자가 계속 버튼을 누르고 있으므로, 새 창이 커서를 따라오게 한다(크롬식 분리감).
+        window.BeginWindowDragFromCaption();
+    }
+
+    /// <summary>다른 창에서 넘어온 브라우저를 이 창의 새 탭으로 받아 활성화한다.</summary>
+    internal void AdoptTab(BrowserTab browser)
+    {
+        browser.ApplyTheme(_isDark);
+        TabEntry entry = AttachTab(browser);
+        ActivateTab(entry);
+        UpdateTabHeaders();
+    }
+
+    /// <summary>창을 시스템 이동 루프에 넣어 커서를 따라 움직이게 한다(분리 직후 연속 드래그).</summary>
+    public void BeginWindowDragFromCaption()
+    {
+        if (!IsHandleCreated)
+        {
+            return;
+        }
+
+        ReleaseCapture();
+        SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
+    }
+
+    /// <summary>이 창(비(非)메인)의 모든 탭을 메인 창으로 옮기고 이 창을 닫는다.</summary>
+    private void DockAllTabsToMain()
+    {
+        MainForm? target = DockTarget();
+        if (target is null || ReferenceEquals(target, this))
+        {
+            return;
+        }
+
+        foreach (TabEntry entry in _tabs.ToList())
+        {
+            BrowserTab browser = entry.Browser;
+            _tabs.Remove(entry);
+            UnsubscribeBrowser(browser);
+            tabStrip.Controls.Remove(entry.Header);
+            entry.Header.Dispose();
+            contentPanel.Controls.Remove(browser);
+            target.AdoptTab(browser);
+        }
+
+        _active = null;
+        _suppressSave = true; // 비워져 닫히는 창이므로 세션을 덮어쓰지 않는다
+        Close();
+
+        target.Activate();
+    }
+
+    /// <summary>도킹 대상 창(메인 창, 없으면 자신 외의 다른 창).</summary>
+    private MainForm? DockTarget()
+    {
+        if (s_primary is { IsDisposed: false } primary && !ReferenceEquals(primary, this))
+        {
+            return primary;
+        }
+
+        return Application.OpenForms.OfType<MainForm>()
+            .FirstOrDefault(f => !ReferenceEquals(f, this) && !f.IsDisposed);
     }
 
     private void ActivateTab(TabEntry entry)
