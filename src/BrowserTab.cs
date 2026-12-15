@@ -561,14 +561,13 @@ internal sealed class BrowserTab : UserControl
             function mainVideo() {
                 return document.querySelector('video.html5-main-video') || document.querySelector('video');
             }
-            function verdict() {
-                var v = mainVideo();
+            // 'ok?' = 프레임 미준비로 아직 미확정(가능으로 둠). 나머지는 확정 판정.
+            function verdict(v) {
                 if (!v) return 'none';
                 if (v.mediaKeys) return 'drm';               // EME/DRM 부착됨
                 var cap = v.captureStream || v.mozCaptureStream;
                 if (!cap) return 'no-capture';
-                // 아직 프레임이 준비되지 않았으면 판단 보류(가능으로 둠).
-                if (v.readyState < 2 || !v.videoWidth) return 'ok';
+                if (v.readyState < 2 || !v.videoWidth) return 'ok?'; // 판단 보류(캔버스 검사 생략)
                 try {
                     var c = document.createElement('canvas');
                     c.width = 16; c.height = 16;
@@ -580,15 +579,48 @@ internal sealed class BrowserTab : UserControl
                     return 'protected';
                 }
             }
-            var last = null;
+
+            var last = null;      // 마지막으로 통지한 판정
+            var settled = false;  // 현재 영상 컨텍스트에 대해 확정됐는지(확정되면 비싼 검사 중단)
+            var ctxVideo = null;  // 추적 중인 video 요소
+            var ctxSrc = '';      // 그 video의 소스
+            var ctxHref = '';     // 그때의 location.href
+
+            function post(vd) {
+                try { window.chrome.webview.postMessage(JSON.stringify({ type: 'recordability', verdict: vd })); } catch (e) {}
+            }
+
             function tick() {
-                var vd = verdict();
-                if (vd !== last) {
-                    last = vd;
-                    try { window.chrome.webview.postMessage(JSON.stringify({ type: 'recordability', verdict: vd })); } catch (e) {}
+                var v = mainVideo();
+                var src = v ? (v.currentSrc || v.src || '') : '';
+                var href = location.href;
+
+                // 영상 요소/소스/주소(SPA 전환)가 바뀌면 다시 판별한다.
+                if (v !== ctxVideo || src !== ctxSrc || href !== ctxHref) {
+                    ctxVideo = v; ctxSrc = src; ctxHref = href;
+                    settled = false;
+                }
+
+                // 확정된 뒤에는 경량 컨텍스트 확인만 하고 비싼 캔버스 검사는 건너뛴다.
+                if (settled) return;
+
+                var vd = verdict(v);
+                var pending = vd === 'ok?';          // 프레임 대기 중(미확정)
+                var report = pending ? 'ok' : vd;    // 통지는 'ok'로(C# 쪽은 ok/none/미지정을 가능으로 처리)
+
+                if (report !== last) {
+                    last = report;
+                    post(report);
+                }
+
+                // 확정 판정(ok/drm/protected/no-capture)이면 컨텍스트가 바뀌기 전까지 멈춘다.
+                // 'none'(영상 없음)·'ok?'(프레임 대기)는 계속 지켜본다(캔버스 검사는 안 함).
+                if (!pending && vd !== 'none') {
+                    settled = true;
                 }
             }
-            setInterval(tick, 1500);
+
+            setInterval(tick, 1000);
             tick();
         })();
         """;
