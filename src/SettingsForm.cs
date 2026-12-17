@@ -200,8 +200,24 @@ internal sealed class SettingsForm : Form
         _buttonPanel.BackColor = back;
 
         _saveDirLabel.ForeColor = fore;
-        _convertCheck.ForeColor = fore;
-        _runAtStartupCheck.ForeColor = fore;
+
+        // 다크에서는 기본 체크박스 네모의 테두리 대비가 낮아, Flat 스타일로 또렷하게 그린다.
+        foreach (CheckBox cb in new[] { _convertCheck, _runAtStartupCheck })
+        {
+            cb.ForeColor = fore;
+            cb.BackColor = back;
+            if (dark)
+            {
+                cb.FlatStyle = FlatStyle.Flat;
+                cb.FlatAppearance.BorderColor = Color.FromArgb(120, 120, 120);
+                cb.FlatAppearance.CheckedBackColor = DarkPalette.Surface;
+            }
+            else
+            {
+                cb.FlatStyle = FlatStyle.Standard;
+                cb.UseVisualStyleBackColor = true;
+            }
+        }
 
         _saveDirBox.BackColor = dark ? DarkPalette.Surface : SystemColors.Window;
         _saveDirBox.ForeColor = dark ? DarkPalette.Text : SystemColors.WindowText;

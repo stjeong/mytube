@@ -29,7 +29,7 @@ internal sealed class AboutForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(420, 190);
+        ClientSize = new Size(420, 150);
 
         _icon = new PictureBox
         {
