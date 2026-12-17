@@ -1109,10 +1109,8 @@ public partial class MainForm : Form
     private void AboutMenuItem_Click(object? sender, EventArgs e)
     {
         string version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
-        MessageBox.Show(
-            this,
-            $"MyTube\n버전 {version}\n\nWebView2로 YouTube를 호스팅하는 데스크톱 앱입니다.",
-            "정보", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        using AboutForm form = new(version, _isDark);
+        form.ShowDialog(this);
     }
 
     private async void UpdateMenuItem_Click(object? sender, EventArgs e)
