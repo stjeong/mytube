@@ -42,6 +42,12 @@ internal sealed class BrowserTab : UserControl
     /// <summary>탭 내부(WebView2 포커스)에서 Ctrl+PgDown으로 다음 탭 이동을 요청할 때 발생.</summary>
     public event EventHandler? NextTabRequested;
 
+    /// <summary>본편 영상의 재생/일시정지 상태가 바뀔 때 발생(인자 true=재생 중). 작업 표시줄 버튼 토글용.</summary>
+    public event EventHandler<bool>? PlaybackStateChanged;
+
+    /// <summary>본편 영상이 현재 재생 중인지(마지막으로 보고된 상태).</summary>
+    public bool IsPlaying { get; private set; }
+
     /// <summary>
     /// 녹화 중이거나 재생 대기(Armed) 중인지 여부. true면 비활성 탭이어도 숨기지 않아
     /// 백그라운드에서 재생·녹화가 계속되게 한다.
@@ -137,6 +143,9 @@ internal sealed class BrowserTab : UserControl
 
         // 녹화 가능 여부(DRM/보호/캡처 미지원) 자동 판별 스크립트 주입.
         await Core.AddScriptToExecuteOnDocumentCreatedAsync(RecordabilityScript);
+
+        // 본편 영상의 재생/일시정지 상태 보고(작업 표시줄 미디어 버튼 토글용) 스크립트 주입.
+        await Core.AddScriptToExecuteOnDocumentCreatedAsync(PlaybackStateScript);
 
         ApplyWebContentTheme(_isDark);
         Core.Navigate(initialUrl);
@@ -349,6 +358,64 @@ internal sealed class BrowserTab : UserControl
     }
 
     public void ToggleRecord() => recordButton.PerformClick();
+
+    /// <summary>본편 영상의 재생/일시정지를 토글한다(작업 표시줄 버튼용).</summary>
+    public async Task TogglePlayPauseAsync()
+    {
+        if (Core is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await Core.ExecuteScriptAsync(
+                "(function(){var v=document.querySelector('video.html5-main-video')||document.querySelector('video');" +
+                "if(v){try{v.paused?v.play():v.pause();}catch(e){}}})();");
+        }
+        catch (Exception)
+        {
+            // 탭이 닫히는 중 등: 무시
+        }
+    }
+
+    /// <summary>다음 영상으로 이동한다(플레이어의 '다음' 버튼, 없으면 Shift+N).</summary>
+    public Task PlayNextAsync() => ClickPlayerButtonAsync(".ytp-next-button", "N");
+
+    /// <summary>이전 영상으로 이동한다(플레이어의 '이전' 버튼, 없으면 Shift+P).</summary>
+    public Task PlayPreviousAsync() => ClickPlayerButtonAsync(".ytp-prev-button", "P");
+
+    private async Task ClickPlayerButtonAsync(string selector, string shiftKey)
+    {
+        if (Core is null)
+        {
+            return;
+        }
+
+        try
+        {
+            // 1) 플레이어의 이전/다음 버튼이 있으면 클릭.
+            string clicked = TrimJsonString(await Core.ExecuteScriptAsync(
+                "(function(){var b=document.querySelector('" + selector + "');" +
+                "if(b&&b.offsetParent!==null){b.click();return 'ok';}return 'no';})();"));
+            if (clicked == "ok")
+            {
+                return;
+            }
+
+            // 2) 폴백: 유튜브 단축키(Shift+N 다음 / Shift+P 이전)를 실제 입력으로 전달.
+            string down = """{"type":"keyDown","modifiers":8,"key":"__K__","code":"Key__K__","windowsVirtualKeyCode":__VK__,"nativeVirtualKeyCode":__VK__}"""
+                .Replace("__K__", shiftKey).Replace("__VK__", ((int)shiftKey[0]).ToString());
+            string up = """{"type":"keyUp","modifiers":8,"key":"__K__","code":"Key__K__","windowsVirtualKeyCode":__VK__,"nativeVirtualKeyCode":__VK__}"""
+                .Replace("__K__", shiftKey).Replace("__VK__", ((int)shiftKey[0]).ToString());
+            await Core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", down);
+            await Core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", up);
+        }
+        catch (Exception)
+        {
+            // 탭이 닫히는 중 등: 무시
+        }
+    }
 
     public async Task ShowFindBarAsync()
     {
@@ -622,6 +689,24 @@ internal sealed class BrowserTab : UserControl
 
             setInterval(tick, 1000);
             tick();
+        })();
+        """;
+
+    // 본편 영상(목록 미리보기 제외)의 재생/일시정지를 감지해 상태 변화 시 알린다.
+    private const string PlaybackStateScript = """
+        (function () {
+            if (window.__myTubePbState) return;
+            window.__myTubePbState = true;
+            function isPreview(v) {
+                try { return !!(v.closest && v.closest('#inline-preview-player, ytd-video-preview, #video-preview')); }
+                catch (e) { return false; }
+            }
+            function isMain(v) { return v && v.tagName === 'VIDEO' && !isPreview(v); }
+            function post(playing) {
+                try { window.chrome.webview.postMessage(JSON.stringify({ type: 'playback-state', playing: playing })); } catch (e) {}
+            }
+            document.addEventListener('play', function (e) { if (isMain(e.target)) post(true); }, true);
+            document.addEventListener('pause', function (e) { if (isMain(e.target)) post(false); }, true);
         })();
         """;
 
@@ -929,6 +1014,18 @@ internal sealed class BrowserTab : UserControl
                 case "recordability":
                     UpdateRecordability(root.TryGetProperty("verdict", out System.Text.Json.JsonElement vd)
                         ? vd.GetString() : null);
+                    break;
+                case "playback-state":
+                    if (root.TryGetProperty("playing", out System.Text.Json.JsonElement pl))
+                    {
+                        bool playing = pl.ValueKind == System.Text.Json.JsonValueKind.True;
+                        if (IsPlaying != playing)
+                        {
+                            IsPlaying = playing;
+                            PlaybackStateChanged?.Invoke(this, playing);
+                        }
+                    }
+
                     break;
                 case "recording-armed":
                     SetRecordingPhase(RecordingPhase.Armed);

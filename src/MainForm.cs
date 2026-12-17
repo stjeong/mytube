@@ -66,6 +66,9 @@ public partial class MainForm : Form
     private Point _dragStartScreen;
     private bool _dragging;
 
+    // 작업 표시줄 창 미리보기의 미디어 제어 버튼(이전/재생·일시정지/다음).
+    private TaskbarMediaButtons? _thumb;
+
     private sealed class TabEntry
     {
         public required BrowserTab Browser { get; init; }
@@ -135,6 +138,7 @@ public partial class MainForm : Form
             _edgeTimer.Dispose();
             _exitButton?.Dispose();
             _tabMenu.Dispose();
+            _thumb?.Dispose();
         };
     }
 
@@ -153,6 +157,15 @@ public partial class MainForm : Form
                 AppendMenu(sysMenu, MF_STRING, DockCommandId, "Docking to Main Window");
             }
         }
+
+        // 작업 표시줄 미리보기의 미디어 버튼을 현재 핸들에 맞춰 (재)구성한다.
+        // (FormBorderStyle 변경 등으로 핸들이 재생성되면 다시 호출된다.)
+        _thumb?.Dispose();
+        _thumb = new TaskbarMediaButtons(
+            Handle,
+            onPrev: () => { _ = _active?.Browser.PlayPreviousAsync(); },
+            onPlayPause: () => { _ = _active?.Browser.TogglePlayPauseAsync(); },
+            onNext: () => { _ = _active?.Browser.PlayNextAsync(); });
     }
 
     protected override void WndProc(ref Message m)
@@ -161,6 +174,12 @@ public partial class MainForm : Form
         if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam & 0xFFF0) == DockCommandId)
         {
             DockAllTabsToMain();
+            return;
+        }
+
+        // 작업 표시줄 미디어 버튼 생성/클릭 메시지 처리.
+        if (_thumb is not null && _thumb.HandleMessage(ref m))
+        {
             return;
         }
 
@@ -635,6 +654,7 @@ public partial class MainForm : Form
         browser.FullScreenExitRequested += Browser_FullScreenExitRequested;
         browser.PrevTabRequested += Browser_PrevTabRequested;
         browser.NextTabRequested += Browser_NextTabRequested;
+        browser.PlaybackStateChanged += Browser_PlaybackStateChanged;
     }
 
     private void UnsubscribeBrowser(BrowserTab browser)
@@ -651,6 +671,7 @@ public partial class MainForm : Form
         browser.FullScreenExitRequested -= Browser_FullScreenExitRequested;
         browser.PrevTabRequested -= Browser_PrevTabRequested;
         browser.NextTabRequested -= Browser_NextTabRequested;
+        browser.PlaybackStateChanged -= Browser_PlaybackStateChanged;
     }
 
     private void Browser_NewTabRequested(object? sender, EventArgs e) => AddTab(YouTubeUrl);
@@ -661,6 +682,15 @@ public partial class MainForm : Form
     private void Browser_FullScreenExitRequested(object? sender, EventArgs e) => ExitFullScreen();
     private void Browser_PrevTabRequested(object? sender, EventArgs e) => ActivateRelativeTab(-1);
     private void Browser_NextTabRequested(object? sender, EventArgs e) => ActivateRelativeTab(1);
+
+    private void Browser_PlaybackStateChanged(object? sender, bool playing)
+    {
+        // 작업 표시줄 버튼은 현재 활성 탭의 재생 상태만 반영한다.
+        if (ReferenceEquals(sender, _active?.Browser))
+        {
+            _thumb?.SetPlaying(playing);
+        }
+    }
 
     // ===== 탭 드래그: 순서 변경 / 창 분리 / 도킹 =====
 
@@ -874,6 +904,9 @@ public partial class MainForm : Form
         UpdateTabVisibility();
         UpdateTabHeaders();
         UpdateAddressBar();
+
+        // 작업 표시줄 미디어 버튼을 새 활성 탭의 재생 상태로 맞춘다.
+        _thumb?.SetPlaying(entry.Browser.IsPlaying);
 
         // 활성 탭의 WebView로 키보드 포커스를 옮겨, 단축키가 올바른 탭으로 전달되게 한다.
         // (포커스가 이전 탭에 남아 Ctrl+W 등이 엉뚱한 탭을 닫는 문제 방지.)
