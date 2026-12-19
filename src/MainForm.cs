@@ -16,6 +16,9 @@ public partial class MainForm : Form
     private CoreWebView2Environment? _environment;
     private readonly List<TabEntry> _tabs = new();
     private TabEntry? _active;
+
+    // 타이틀바 표시용 현재 버전(예: "1.0.59"). 새 버전 안내 문구를 붙여 Text를 구성한다.
+    private readonly string _version;
     private Label newTabButton = null!;
     private readonly SplashForm? _splash;
     private readonly string _initialUrl;
@@ -92,9 +95,10 @@ public partial class MainForm : Form
         InitializeComponent();
         AppIcon.Apply(this);
 
-        // 타이틀바에 버전 표시(예: "MyTube v1.0.41").
-        string version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
-        Text = $"MyTube v{version}";
+        // 타이틀바에 버전 표시(예: "MyTube v1.0.41"). 새 버전이 확인되면 안내 문구가 덧붙는다.
+        _version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
+        UpdateTitle();
+        UpdateChecker.Changed += OnUpdateAvailabilityChanged;
 
         // 준비될 때까지 메인 창은 숨긴다(스플래시만 보이도록). 핸들은 생성되므로 WebView2 초기화 가능.
         if (_splash is not null)
@@ -135,11 +139,30 @@ public partial class MainForm : Form
                     .FirstOrDefault(f => !ReferenceEquals(f, this) && !f.IsDisposed);
             }
 
+            UpdateChecker.Changed -= OnUpdateAvailabilityChanged;
             _edgeTimer.Dispose();
             _exitButton?.Dispose();
             _tabMenu.Dispose();
             _thumb?.Dispose();
         };
+    }
+
+    /// <summary>타이틀바 텍스트를 구성한다. 새 버전이 확인되면 안내 문구를 덧붙인다.</summary>
+    private void UpdateTitle()
+    {
+        string suffix = UpdateChecker.NewerVersion is { } newer
+            ? $"   —   새 버전 v{newer} 있음 (도움말 → 최신 버전 업데이트)"
+            : string.Empty;
+        Text = $"MyTube v{_version}{suffix}";
+    }
+
+    // 백그라운드 업데이트 확인 결과가 바뀌면(UI 스레드) 타이틀바를 갱신한다.
+    private void OnUpdateAvailabilityChanged()
+    {
+        if (!IsDisposed)
+        {
+            UpdateTitle();
+        }
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -378,6 +401,9 @@ public partial class MainForm : Form
     private async void MainForm_Load(object? sender, EventArgs e)
     {
         AdjustAddressBoxWidth();
+
+        // 실행 직후 1회 + 1일 간격으로 최신 버전 확인(최초 1회만 시작, UI 스레드 기준).
+        UpdateChecker.Start();
 
         try
         {

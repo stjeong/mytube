@@ -78,6 +78,28 @@ internal static class Updater
         }
     }
 
+    /// <summary>
+    /// 백그라운드 확인용. 더 새 릴리스가 있으면 그 버전 문자열("1.0.60")을,
+    /// 없거나 확인에 실패하면 null을 반환한다(예외를 던지지 않음).
+    /// </summary>
+    public static async Task<string?> GetNewerVersionAsync()
+    {
+        try
+        {
+            ReleaseInfo? rel = await FetchLatestAsync();
+            if (rel is null)
+            {
+                return null;
+            }
+
+            return rel.Version > CurrentVersion() ? rel.Version.ToString(3) : null;
+        }
+        catch
+        {
+            return null; // 네트워크 오류 등은 조용히 무시.
+        }
+    }
+
     // ===== MSIX 설치(패키지 앱) =====
 
     private static async Task InstallFromMsixAsync(IWin32Window owner, ReleaseInfo rel, string dir, bool dark)
