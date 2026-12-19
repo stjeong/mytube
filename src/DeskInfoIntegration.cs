@@ -1,156 +1,102 @@
-using System.Diagnostics;
-using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
 
 namespace MyTube;
 
 /// <summary>
-/// "시작 메뉴"에 DeskInfo가 등록돼 있는 경우에만, MyTube 프로세스의 시작/종료를
-/// DeskInfo에 알린다.
-///   시작 시: DeskInfo.exe --add-program MyTube [process-id]
-///   종료 시: DeskInfo.exe --del-program [process-id]
+/// DeskInfo에 MyTube 프로세스를 등록/해제한다. 대상 창 핸들은 DeskInfo가 보내는
+/// WM_USER_SET_CURRENT_THEME 메시지의 lParam(= DeskInfo 창 HWND)에서 얻는다.
+/// 전달은 DeskInfo가 정의한 WM_COPYDATA 규약을 사용한다.
+///   CMD_ADD_PROGRAM(dwData=1): { "name": "MyTube", "pid": &lt;pid&gt; }
+///   CMD_DEL_PROGRAM(dwData=2): { "pid": &lt;pid&gt; }
 /// </summary>
 internal static class DeskInfoIntegration
 {
     private const string ProgramName = "MyTube";
 
-    private static string? _deskInfoExe; // 시작 메뉴에서 찾은 DeskInfo 실행 경로
-    private static bool _active;
+    private const int WM_COPYDATA = 0x004A;
+    private const int CMD_ADD_PROGRAM = 1;
+    private const int CMD_DEL_PROGRAM = 2;
 
-    /// <summary>프로세스 시작 시 호출. DeskInfo가 시작 메뉴에 있으면 add-program 실행.</summary>
-    public static void OnStartup()
-    {
-        _deskInfoExe = FindDeskInfoInStartMenu();
-        if (_deskInfoExe is null)
-        {
-            return;
-        }
-
-        _active = true;
-        Run($"--add-program {ProgramName} {Environment.ProcessId}");
-    }
-
-    /// <summary>프로세스 종료 시 호출. 시작 때 등록했다면 del-program 실행.</summary>
-    public static void OnExit()
-    {
-        if (!_active)
-        {
-            return;
-        }
-
-        Run($"--del-program {Environment.ProcessId}");
-    }
+    private static IntPtr _deskInfoWindow; // WM_USER_SET_CURRENT_THEME의 lParam으로 받은 DeskInfo 창 핸들
+    private static bool _added;            // 현재 DeskInfo 창에 add-program을 보냈는지
 
     /// <summary>
-    /// 사용자/공용 시작 메뉴의 Programs 폴더에서 DeskInfo 바로가기(.lnk)를 찾는다.
-    /// 찾으면 바로가기가 가리키는 실행 파일 경로를, 없으면 null 을 반환한다
-    /// (경로를 특정 못 하면 PATH 상의 "DeskInfo.exe" 로 대체).
+    /// DeskInfo 창 핸들을 알게 됐을 때(테마 메시지 수신 시) 호출. 처음이거나 창이 바뀌었으면
+    /// WM_COPYDATA로 add-program을 보낸다.
     /// </summary>
-    private static string? FindDeskInfoInStartMenu()
+    public static void OnDeskInfoWindowKnown(IntPtr deskInfoWindow)
     {
-        string[] roots =
-        {
-            Environment.GetFolderPath(Environment.SpecialFolder.Programs),        // 사용자 시작 메뉴
-            Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),  // 모든 사용자 시작 메뉴
-        };
-
-        string? fallback = null;
-        foreach (string root in roots)
-        {
-            if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
-            {
-                continue;
-            }
-
-            IEnumerable<string> shortcuts;
-            try
-            {
-                shortcuts = Directory.EnumerateFiles(root, "*.lnk", SearchOption.AllDirectories);
-            }
-            catch
-            {
-                continue;
-            }
-
-            foreach (string lnk in shortcuts)
-            {
-                string name = Path.GetFileNameWithoutExtension(lnk);
-                if (!name.Contains("DeskInfo", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                string? target = ResolveShortcutTarget(lnk);
-                if (target is not null
-                    && target.Contains("DeskInfo.exe", StringComparison.OrdinalIgnoreCase)
-                    && File.Exists(target))
-                {
-                    return target;
-                }
-
-                // 이름은 DeskInfo지만 대상을 확인 못 한 경우 PATH 상의 실행 파일로 대체.
-                fallback ??= "DeskInfo.exe";
-            }
-        }
-
-        return fallback;
-    }
-
-    /// <summary>WScript.Shell COM으로 .lnk 바로가기가 가리키는 대상 경로를 얻는다.</summary>
-    private static string? ResolveShortcutTarget(string lnkPath)
-    {
-        try
-        {
-            Type? shellType = Type.GetTypeFromProgID("WScript.Shell");
-            if (shellType is null)
-            {
-                return null;
-            }
-
-            dynamic? shell = Activator.CreateInstance(shellType);
-            if (shell is null)
-            {
-                return null;
-            }
-
-            try
-            {
-                dynamic shortcut = shell.CreateShortcut(lnkPath);
-                string? target = shortcut.TargetPath as string;
-                return string.IsNullOrWhiteSpace(target) ? null : target;
-            }
-            finally
-            {
-                System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
-            }
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static void Run(string arguments)
-    {
-        if (_deskInfoExe is null)
+        if (deskInfoWindow == IntPtr.Zero)
         {
             return;
         }
 
+        if (deskInfoWindow == _deskInfoWindow && _added)
+        {
+            return; // 같은 DeskInfo 창에 이미 등록됨.
+        }
+
+        _deskInfoWindow = deskInfoWindow;
+        _added = SendCopyData(CMD_ADD_PROGRAM,
+            $"{{\"name\":\"{ProgramName}\",\"pid\":{Environment.ProcessId}}}");
+    }
+
+    /// <summary>프로세스 종료 시 호출. DeskInfo 창을 알고 있으면 del-program을 보낸다.</summary>
+    public static void OnExit()
+    {
+        if (_deskInfoWindow == IntPtr.Zero)
+        {
+            return;
+        }
+
+        SendCopyData(CMD_DEL_PROGRAM, $"{{\"pid\":{Environment.ProcessId}}}");
+    }
+
+    private static bool SendCopyData(int command, string json)
+    {
+        if (_deskInfoWindow == IntPtr.Zero || !IsWindow(_deskInfoWindow))
+        {
+            return false;
+        }
+
+        byte[] bytes = Encoding.UTF8.GetBytes(json);
+        IntPtr buffer = Marshal.AllocHGlobal(bytes.Length);
         try
         {
-            ProcessStartInfo psi = new()
+            Marshal.Copy(bytes, 0, buffer, bytes.Length);
+            COPYDATASTRUCT cds = new()
             {
-                FileName = _deskInfoExe,
-                Arguments = arguments,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
+                dwData = (IntPtr)command,
+                cbData = bytes.Length,
+                lpData = buffer,
             };
-            Process.Start(psi);
+
+            IntPtr result = SendMessage(_deskInfoWindow, WM_COPYDATA, IntPtr.Zero, ref cds);
+            return result != IntPtr.Zero; // DeskInfo는 성공 시 1, 실패 시 0을 반환.
         }
         catch
         {
-            // DeskInfo 실행 실패는 앱 동작에 영향을 주지 않도록 무시.
+            return false;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
         }
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct COPYDATASTRUCT
+    {
+        public IntPtr dwData;
+        public int cbData;
+        public IntPtr lpData;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, ref COPYDATASTRUCT lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindow(IntPtr hWnd);
 }

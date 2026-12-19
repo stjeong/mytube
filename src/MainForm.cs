@@ -82,6 +82,9 @@ public partial class MainForm : Form
     // DeskInfo가 마지막으로 알려준 다크 여부('기본' 모드의 테마 결정에 사용). null이면 아직 모름.
     private static bool? s_deskInfoDark;
 
+    // WM_USER_SET_CURRENT_THEME의 lParam으로 받은 DeskInfo 창 핸들(WM_COPYDATA 전송 대상).
+    private static IntPtr s_deskInfoWindow;
+
     // 첫 메인 창에서 DeskInfo에 현재 테마를 한 번만 질의한다.
     private static bool s_themeRequested;
 
@@ -212,9 +215,11 @@ public partial class MainForm : Form
 
     protected override void WndProc(ref Message m)
     {
-        // DeskInfo가 보내는 테마 설정 메시지(wParam 1=다크 / 0=라이트).
+        // DeskInfo가 보내는 테마 설정 메시지(wParam 1=다크 / 0=라이트, lParam=DeskInfo 창 핸들).
         if (WM_USER_SET_CURRENT_THEME != 0 && (uint)m.Msg == WM_USER_SET_CURRENT_THEME)
         {
+            s_deskInfoWindow = m.LParam;                       // DeskInfo 창 핸들 보관
+            DeskInfoIntegration.OnDeskInfoWindowKnown(m.LParam); // 프로세스 등록(WM_COPYDATA)
             OnDeskInfoThemeMessage(m.WParam != IntPtr.Zero);
             return;
         }
