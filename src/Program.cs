@@ -19,6 +19,9 @@ internal static class Program
             return;
         }
 
+        // "시작 메뉴"에 DeskInfo가 등록돼 있으면 프로세스 시작을 알린다.
+        DeskInfoIntegration.OnStartup();
+
         // ffmpeg 구성 요소가 없으면(배포 패키지에서 제외됨) GitHub에서 내려받고,
         // 압축(.zip) DLL을 전개한 뒤 등록한다.
         FfmpegHelper.EnsureBinaries();
@@ -33,6 +36,9 @@ internal static class Program
         // "Open link in new window"로 MyTube 창이 여러 개일 수 있으므로,
         // 마지막 MyTube 창이 닫힐 때 앱을 끝낸다.
         Application.Run(new MultiWindowContext(new MainForm(splash, restoreSession: true)));
+
+        // 프로세스 종료를 DeskInfo에 알린다(시작 때 등록한 경우).
+        DeskInfoIntegration.OnExit();
 
         // 알림용 트레이 아이콘 정리.
         WindowsToast.Dispose();
