@@ -11,7 +11,10 @@ partial class MainForm
     private ToolStripSeparator fileSeparator;
     private ToolStripMenuItem exitMenuItem;
     private ToolStripMenuItem viewMenuItem;
-    private ToolStripMenuItem darkThemeMenuItem;
+    private ToolStripMenuItem themeMenuItem;
+    private ToolStripMenuItem themeLightItem;
+    private ToolStripMenuItem themeDarkItem;
+    private ToolStripMenuItem themeDefaultItem;
     private ToolStripMenuItem playbackMenuItem;
     private ToolStripMenuItem playbackYoutubeItem;
     private ToolStripMenuItem playbackSingleItem;
@@ -50,7 +53,10 @@ partial class MainForm
         fileSeparator = new ToolStripSeparator();
         exitMenuItem = new ToolStripMenuItem();
         viewMenuItem = new ToolStripMenuItem();
-        darkThemeMenuItem = new ToolStripMenuItem();
+        themeMenuItem = new ToolStripMenuItem();
+        themeLightItem = new ToolStripMenuItem();
+        themeDarkItem = new ToolStripMenuItem();
+        themeDefaultItem = new ToolStripMenuItem();
         playbackMenuItem = new ToolStripMenuItem();
         playbackYoutubeItem = new ToolStripMenuItem();
         playbackSingleItem = new ToolStripMenuItem();
@@ -112,16 +118,36 @@ partial class MainForm
         //
         // viewMenuItem (보기)
         //
-        viewMenuItem.DropDownItems.AddRange(new ToolStripItem[] { darkThemeMenuItem, playbackMenuItem });
+        viewMenuItem.DropDownItems.AddRange(new ToolStripItem[] { themeMenuItem, playbackMenuItem });
         viewMenuItem.Name = "viewMenuItem";
         viewMenuItem.Text = "보기(&V)";
         //
-        // darkThemeMenuItem (다크 테마)
+        // themeMenuItem (테마)
         //
-        darkThemeMenuItem.CheckOnClick = true;
-        darkThemeMenuItem.Name = "darkThemeMenuItem";
-        darkThemeMenuItem.Text = "다크 테마(&D)";
-        darkThemeMenuItem.CheckedChanged += DarkThemeMenuItem_CheckedChanged;
+        themeMenuItem.DropDownItems.AddRange(new ToolStripItem[] { themeLightItem, themeDarkItem, themeDefaultItem });
+        themeMenuItem.Name = "themeMenuItem";
+        themeMenuItem.Text = "테마(&D)";
+        //
+        // themeLightItem (Light) - 라디오
+        //
+        themeLightItem.Name = "themeLightItem";
+        themeLightItem.Text = "Light";
+        themeLightItem.Tag = "radio";
+        themeLightItem.Click += ThemeModeItem_Click;
+        //
+        // themeDarkItem (Dark) - 라디오
+        //
+        themeDarkItem.Name = "themeDarkItem";
+        themeDarkItem.Text = "Dark";
+        themeDarkItem.Tag = "radio";
+        themeDarkItem.Click += ThemeModeItem_Click;
+        //
+        // themeDefaultItem (기본) - 라디오
+        //
+        themeDefaultItem.Name = "themeDefaultItem";
+        themeDefaultItem.Text = "기본";
+        themeDefaultItem.Tag = "radio";
+        themeDefaultItem.Click += ThemeModeItem_Click;
         //
         // playbackMenuItem (재생)
         //

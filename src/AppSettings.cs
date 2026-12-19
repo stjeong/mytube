@@ -16,12 +16,28 @@ internal enum PlaybackMode
     SingleLoop = 2
 }
 
+/// <summary>테마 선택 방식.</summary>
+internal enum ThemeMode
+{
+    /// <summary>밝은 테마 고정.</summary>
+    Light = 0,
+
+    /// <summary>다크 테마 고정.</summary>
+    Dark = 1,
+
+    /// <summary>기본: DeskInfo의 현재 테마 설정(WM_USER_GET/SET_CURRENT_THEME)을 따른다.</summary>
+    Default = 2
+}
+
 /// <summary>
 /// 앱 설정. %LOCALAPPDATA%\MyTube\settings.json 에 저장/복원된다.
 /// </summary>
 internal sealed class AppSettings
 {
-    /// <summary>다크 테마 사용 여부.</summary>
+    /// <summary>테마 선택 방식(Light/Dark/기본). 기본값은 DeskInfo를 따르는 '기본'.</summary>
+    public ThemeMode ThemeMode { get; set; } = ThemeMode.Default;
+
+    /// <summary>마지막으로 적용된 다크 여부. 시작 시 테마 플래시 방지 및 '기본' 모드의 폴백 값으로 쓴다.</summary>
     public bool DarkTheme { get; set; }
 
     /// <summary>녹화 파일 기본 저장 디렉터리. 비어 있으면 저장 시 위치를 묻는다.</summary>

@@ -72,6 +72,26 @@ public partial class MainForm : Form
     // 작업 표시줄 창 미리보기의 미디어 제어 버튼(이전/재생·일시정지/다음).
     private TaskbarMediaButtons? _thumb;
 
+    // DeskInfo 프로젝트가 정의한 전역(RegisterWindowMessage) 테마 연동 메시지.
+    //   GET: DeskInfo에 보내면 wParam의 HWND로 SET을 답한다.
+    //   SET: wParam 1=다크 / 0=라이트. DeskInfo 설정이 바뀔 때마다 모든 최상위 창에 브로드캐스트된다.
+    private static readonly uint WM_USER_GET_CURRENT_THEME = RegisterWindowMessage("sysnet.DeskInfo.GetCurrentTheme");
+    private static readonly uint WM_USER_SET_CURRENT_THEME = RegisterWindowMessage("sysnet.DeskInfo.SetCurrentTheme");
+    private static readonly IntPtr HWND_BROADCAST = new(0xFFFF);
+
+    // DeskInfo가 마지막으로 알려준 다크 여부('기본' 모드의 테마 결정에 사용). null이면 아직 모름.
+    private static bool? s_deskInfoDark;
+
+    // 첫 메인 창에서 DeskInfo에 현재 테마를 한 번만 질의한다.
+    private static bool s_themeRequested;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint RegisterWindowMessage(string lpString);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
     private sealed class TabEntry
     {
         public required BrowserTab Browser { get; init; }
@@ -106,18 +126,17 @@ public partial class MainForm : Form
             Opacity = 0;
         }
 
-        // 창 표시 전에 테마를 미리 적용(라이트 플래시 방지). 이벤트를 잠시 떼고 복원.
-        darkThemeMenuItem.CheckedChanged -= DarkThemeMenuItem_CheckedChanged;
-        darkThemeMenuItem.Checked = _settings.DarkTheme;
-        darkThemeMenuItem.CheckedChanged += DarkThemeMenuItem_CheckedChanged;
-        _isDark = _settings.DarkTheme;
+        // 창 표시 전에 테마를 미리 적용(라이트 플래시 방지). 테마 모드 메뉴 체크를 반영하고
+        // 현재 모드에 따른 실제 다크 여부를 계산한다.
+        UpdateThemeChecks(_settings.ThemeMode);
+        _isDark = EffectiveDark(_settings.ThemeMode);
 
         // 저장된 재생 모드 복원(체크 표시만, 저장/탭 적용은 하지 않음).
         UpdatePlaybackChecks(_settings.PlaybackMode);
 
         CreateNewTabButton();
         CreateTabMenu();
-        ApplyChromeTheme(_settings.DarkTheme);
+        ApplyChromeTheme(_isDark);
 
         _edgeTimer.Tick += EdgeTimer_Tick;
 
@@ -193,6 +212,13 @@ public partial class MainForm : Form
 
     protected override void WndProc(ref Message m)
     {
+        // DeskInfo가 보내는 테마 설정 메시지(wParam 1=다크 / 0=라이트).
+        if (WM_USER_SET_CURRENT_THEME != 0 && (uint)m.Msg == WM_USER_SET_CURRENT_THEME)
+        {
+            OnDeskInfoThemeMessage(m.WParam != IntPtr.Zero);
+            return;
+        }
+
         // 제목바 시스템 메뉴의 "Docking to Main Window" 선택 처리.
         if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam & 0xFFF0) == DockCommandId)
         {
@@ -404,6 +430,14 @@ public partial class MainForm : Form
 
         // 실행 직후 1회 + 1일 간격으로 최신 버전 확인(최초 1회만 시작, UI 스레드 기준).
         UpdateChecker.Start();
+
+        // 첫 메인 창이 뜰 때 DeskInfo에 현재 테마를 질의한다(브로드캐스트, wParam=이 창 핸들).
+        // DeskInfo가 실행 중이면 WM_USER_SET_CURRENT_THEME로 답하고, '기본' 모드면 그 값으로 전환된다.
+        if (!s_themeRequested && ReferenceEquals(s_primary, this) && WM_USER_GET_CURRENT_THEME != 0)
+        {
+            s_themeRequested = true;
+            PostMessage(HWND_BROADCAST, WM_USER_GET_CURRENT_THEME, Handle, IntPtr.Zero);
+        }
 
         try
         {
@@ -1189,12 +1223,53 @@ public partial class MainForm : Form
 
     // ===== 테마 =====
 
-    private void DarkThemeMenuItem_CheckedChanged(object? sender, EventArgs e)
+    private void ThemeModeItem_Click(object? sender, EventArgs e)
     {
-        bool dark = darkThemeMenuItem.Checked;
-        ApplyChromeTheme(dark);
+        ThemeMode mode =
+            ReferenceEquals(sender, themeLightItem) ? ThemeMode.Light :
+            ReferenceEquals(sender, themeDarkItem) ? ThemeMode.Dark :
+            ThemeMode.Default;
+
+        UpdateThemeChecks(mode);
+        _settings.ThemeMode = mode;
+
+        bool dark = EffectiveDark(mode);
         _settings.DarkTheme = dark;
         _settings.Save();
+
+        ApplyChromeTheme(dark);
+    }
+
+    private void UpdateThemeChecks(ThemeMode mode)
+    {
+        themeLightItem.Checked = mode == ThemeMode.Light;
+        themeDarkItem.Checked = mode == ThemeMode.Dark;
+        themeDefaultItem.Checked = mode == ThemeMode.Default;
+    }
+
+    /// <summary>현재 테마 모드에 따른 실제 다크 여부를 계산한다('기본'은 DeskInfo 값 → 없으면 마지막 적용값).</summary>
+    private bool EffectiveDark(ThemeMode mode) => mode switch
+    {
+        ThemeMode.Light => false,
+        ThemeMode.Dark => true,
+        _ => s_deskInfoDark ?? _settings.DarkTheme,
+    };
+
+    /// <summary>DeskInfo가 알려준 테마를 반영한다. '기본' 모드에서만 실제 전환한다.</summary>
+    private void OnDeskInfoThemeMessage(bool dark)
+    {
+        s_deskInfoDark = dark;
+
+        if (_settings.ThemeMode != ThemeMode.Default)
+        {
+            return; // Light/Dark 고정 모드에서는 무시.
+        }
+
+        if (dark != _isDark)
+        {
+            _settings.DarkTheme = dark;
+            ApplyChromeTheme(dark);
+        }
     }
 
     private void PlaybackModeItem_Click(object? sender, EventArgs e)
