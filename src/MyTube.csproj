@@ -8,7 +8,7 @@
         <ImplicitUsings>enable</ImplicitUsings>
         <RootNamespace>MyTube</RootNamespace>
         <AssemblyName>MyTube</AssemblyName>
-        <Version>1.0.63</Version>
+        <Version>1.0.64</Version>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
         <!-- 실행 파일(EXE) 아이콘 -->
@@ -19,8 +19,10 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <PackageReference Include="Anthropic" Version="13.23.0" />
         <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
         <PackageReference Include="FFmpeg.AutoGen" Version="7.1.1" />
+        <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.23" />
     </ItemGroup>
 
 

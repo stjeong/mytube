@@ -17,6 +17,7 @@ internal sealed class SettingsForm : Form
     private readonly Button _browseDirButton;
     private readonly CheckBox _convertCheck;
     private readonly CheckBox _runAtStartupCheck;
+    private readonly Button _claudeButton;
     private readonly Button _okButton;
     private readonly Button _cancelButton;
     private readonly TableLayoutPanel _table;
@@ -34,7 +35,7 @@ internal sealed class SettingsForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(560, 180);
+        ClientSize = new Size(560, 220);
 
         _saveDirLabel = new Label
         {
@@ -69,17 +70,31 @@ internal sealed class SettingsForm : Form
             Checked = StartupRegistration.IsEnabled()
         };
 
+        // Claude 연동: API 키 입력 창을 연다(키는 확인/취소와 무관하게 그 창에서 바로 저장).
+        _claudeButton = new Button
+        {
+            Text = "Claude 연동...",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(3, 6, 3, 3)
+        };
+        _claudeButton.Click += (_, _) =>
+        {
+            using ClaudeKeyForm form = new(_dark);
+            form.ShowDialog(this);
+        };
+
         _table = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 3,
-            RowCount = 3,
+            RowCount = 4,
             Padding = new Padding(14, 14, 14, 6)
         };
         _table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         _table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 4; i++)
         {
             _table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         }
@@ -93,6 +108,9 @@ internal sealed class SettingsForm : Form
 
         _table.Controls.Add(_runAtStartupCheck, 0, 2);
         _table.SetColumnSpan(_runAtStartupCheck, 3);
+
+        _table.Controls.Add(_claudeButton, 0, 3);
+        _table.SetColumnSpan(_claudeButton, 3);
 
         _okButton = new Button { Text = "확인", AutoSize = true, DialogResult = DialogResult.OK, Margin = new Padding(6, 3, 3, 3) };
         _cancelButton = new Button { Text = "취소", AutoSize = true, DialogResult = DialogResult.Cancel, Margin = new Padding(6, 3, 3, 3) };
@@ -223,7 +241,7 @@ internal sealed class SettingsForm : Form
         _saveDirBox.ForeColor = dark ? DarkPalette.Text : SystemColors.WindowText;
         _saveDirBox.BorderStyle = BorderStyle.FixedSingle;
 
-        foreach (Button button in new[] { _browseDirButton, _okButton, _cancelButton })
+        foreach (Button button in new[] { _browseDirButton, _claudeButton, _okButton, _cancelButton })
         {
             if (dark)
             {

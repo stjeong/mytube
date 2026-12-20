@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using WebView2Control = Microsoft.Web.WebView2.WinForms.WebView2;
 
@@ -157,6 +158,8 @@ internal sealed class BrowserTab : UserControl
     /// </summary>
     private void CoreWebView2_ContextMenuRequested(object? sender, CoreWebView2ContextMenuRequestedEventArgs e)
     {
+        AddTranslateMenuItem(e);
+
         CoreWebView2ContextMenuTarget target = e.ContextMenuTarget;
         if (!target.HasLinkUri || string.IsNullOrEmpty(target.LinkUri) || Core is null)
         {
@@ -196,6 +199,146 @@ internal sealed class BrowserTab : UserControl
         items.RemoveAt(index);
         items.Insert(index, newWindow);
         items.Insert(index, newTab);
+    }
+
+    // ===== 선택 텍스트 번역 (Claude) =====
+
+    /// <summary>
+    /// 선택 영역을 기억해 두고 ID를 돌려준다(번역이 끝난 뒤 같은 영역을 바꾸기 위해).
+    /// 입력창(input/textarea)이면 선택 위치를, 그 외에는 Range 사본을 저장한다. 번역 중엔 커서를 진행 표시로 바꾼다.
+    /// </summary>
+    private const string CaptureSelectionScript = """
+        (function () {
+            var store = window.__myTubeTr || (window.__myTubeTr = {});
+            var id = 't' + Date.now() + Math.random().toString(36).slice(2);
+            var el = document.activeElement;
+            if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') &&
+                typeof el.selectionStart === 'number' && el.selectionEnd > el.selectionStart) {
+                store[id] = { el: el, s: el.selectionStart, e: el.selectionEnd };
+            } else {
+                var sel = window.getSelection();
+                if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return '';
+                store[id] = { range: sel.getRangeAt(0).cloneRange() };
+            }
+            document.documentElement.style.cursor = 'progress';
+            return id;
+        })()
+        """;
+
+    /// <summary>기억해 둔 선택 영역을 번역문으로 바꾼다. text가 null이면 바꾸지 않고 정리만 한다.</summary>
+    private const string ReplaceSelectionFunction = """
+        (function (id, text) {
+            document.documentElement.style.cursor = '';
+            var store = window.__myTubeTr || {};
+            var r = store[id];
+            delete store[id];
+            if (!r || text === null) return false;
+            if (r.el) {
+                r.el.focus();
+                r.el.setRangeText(text, r.s, r.e, 'end');
+                r.el.dispatchEvent(new Event('input', { bubbles: true }));
+                return true;
+            }
+            var frag = document.createDocumentFragment();
+            text.split('\n').forEach(function (line, i) {
+                if (i > 0) frag.appendChild(document.createElement('br'));
+                frag.appendChild(document.createTextNode(line));
+            });
+            r.range.deleteContents();
+            r.range.insertNode(frag);
+            var sel = window.getSelection();
+            if (sel) sel.removeAllRanges();
+            return true;
+        })
+        """;
+
+    private bool _translating;
+
+    /// <summary>텍스트를 선택한 상태의 우클릭 메뉴 맨 위에 "Translate to Korean"을 넣는다.</summary>
+    private void AddTranslateMenuItem(CoreWebView2ContextMenuRequestedEventArgs e)
+    {
+        CoreWebView2ContextMenuTarget target = e.ContextMenuTarget;
+        if (Core is null || !target.HasSelection || string.IsNullOrWhiteSpace(target.SelectionText))
+        {
+            return;
+        }
+
+        string text = target.SelectionText;
+        CoreWebView2ContextMenuItem translate = Core.Environment.CreateContextMenuItem(
+            "Translate to Korean", null, CoreWebView2ContextMenuItemKind.Command);
+        translate.IsEnabled = !_translating;
+        translate.CustomItemSelected += (_, _) => BeginInvoke(() => _ = TranslateSelectionAsync(text));
+
+        e.MenuItems.Insert(0, translate);
+        e.MenuItems.Insert(1, Core.Environment.CreateContextMenuItem(
+            string.Empty, null, CoreWebView2ContextMenuItemKind.Separator));
+    }
+
+    /// <summary>선택한 텍스트를 Claude로 한국어 번역해 그 자리를 번역문으로 바꾼다.</summary>
+    private async Task TranslateSelectionAsync(string text)
+    {
+        if (Core is null || _translating)
+        {
+            return;
+        }
+
+        if (!ClaudeConfig.HasApiKey)
+        {
+            MessageBox.Show(FindForm(),
+                "Claude API 키가 설정되지 않았습니다.\n도구 > 설정 > Claude 연동에서 키를 입력하세요.",
+                "Translate to Korean", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        _translating = true;
+        string id = string.Empty;
+        string? translated = null;
+        try
+        {
+            id = ParseJsonString(await Core.ExecuteScriptAsync(CaptureSelectionScript));
+            translated = await ClaudeTranslator.TranslateToKoreanAsync(text);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(FindForm(), "번역하지 못했습니다.\n\n" + ex.Message,
+                "Translate to Korean", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _translating = false;
+        }
+
+        bool replaced = false;
+        if (Core is not null && id.Length > 0)
+        {
+            try
+            {
+                string call = $"{ReplaceSelectionFunction}({JsonSerializer.Serialize(id)}, {(translated is null ? "null" : JsonSerializer.Serialize(translated))})";
+                replaced = await Core.ExecuteScriptAsync(call) == "true";
+            }
+            catch (Exception)
+            {
+                // 탭이 닫히는 중 등: 무시
+            }
+        }
+
+        // iframe 안 선택 등 영역을 바꿀 수 없으면 번역문을 보여준다.
+        if (translated is not null && !replaced)
+        {
+            MessageBox.Show(FindForm(), translated, "Translate to Korean", MessageBoxButtons.OK, MessageBoxIcon.None);
+        }
+    }
+
+    private static string ParseJsonString(string json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<string>(json) ?? string.Empty;
+        }
+        catch (JsonException)
+        {
+            return string.Empty;
+        }
     }
 
     /// <summary>
