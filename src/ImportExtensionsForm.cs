@@ -240,7 +240,8 @@ internal sealed class ImportExtensionsForm : Form
         {
             try
             {
-                await _coreWebView2.Profile.AddBrowserExtensionAsync(folder);
+                // 원본 폴더가 바뀌거나 지워져도 유지되도록 사본으로 설치·기록한다.
+                await ExtensionStore.InstallAsync(_coreWebView2.Profile, folder);
                 ok++;
             }
             catch (Exception ex)

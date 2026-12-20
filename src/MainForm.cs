@@ -13,6 +13,9 @@ public partial class MainForm : Form
     // WebView2 환경은 모든 MyTube 창이 공유한다(같은 사용자 데이터 폴더/브라우저 프로세스).
     private static Task<CoreWebView2Environment>? s_environmentTask;
 
+    // 설치 확장 복원은 프로세스당 한 번(첫 창의 첫 탭 준비 후).
+    private static bool s_extensionsRestored;
+
     private CoreWebView2Environment? _environment;
     private readonly List<TabEntry> _tabs = new();
     private TabEntry? _active;
@@ -453,6 +456,7 @@ public partial class MainForm : Form
             {
                 // 현재 탭의 WebView2가 준비될 때까지 기다린 뒤 스플래시를 닫는다.
                 await OpenInitialTabsAsync();
+                await RestoreExtensionsAsync();
             }
         }
         catch (Exception ex)
@@ -494,6 +498,34 @@ public partial class MainForm : Form
         (TabEntry active, Task activeInit) = opened[Math.Clamp(session.ActiveIndex, 0, opened.Count - 1)];
         ActivateTab(active);
         return activeInit;
+    }
+
+    /// <summary>
+    /// 빠진 확장을 MyTube 보관 사본으로 다시 설치한다(<see cref="ExtensionStore"/>).
+    /// 다시 설치된 게 있으면 이미 열린 탭에 적용되도록 새로고침한다.
+    /// </summary>
+    private async Task RestoreExtensionsAsync()
+    {
+        if (s_extensionsRestored || _active?.Browser.Core is not { } core)
+        {
+            return;
+        }
+
+        s_extensionsRestored = true;
+        try
+        {
+            if (await ExtensionStore.RestoreAsync(core.Profile) > 0)
+            {
+                foreach (TabEntry t in _tabs)
+                {
+                    t.Browser.Reload();
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // 확장 복원 실패는 앱 사용을 막지 않는다.
+        }
     }
 
     private void SaveSession()

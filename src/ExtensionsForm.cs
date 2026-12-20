@@ -163,7 +163,9 @@ internal sealed class ExtensionsForm : Form
 
         try
         {
-            await ext.EnableAsync(!ext.IsEnabled);
+            bool enable = !ext.IsEnabled;
+            await ext.EnableAsync(enable);
+            ExtensionStore.SetEnabled(ext.Id, enable);
             await RefreshAsync();
         }
         catch (Exception ex)
@@ -192,7 +194,7 @@ internal sealed class ExtensionsForm : Form
 
         try
         {
-            await ext.RemoveAsync();
+            await ExtensionStore.RemoveAsync(ext);
             await RefreshAsync();
         }
         catch (Exception ex)
