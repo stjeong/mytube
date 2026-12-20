@@ -108,6 +108,18 @@ internal sealed class ExtensionsForm : Form
         WindowTheme.Apply(Handle, _dark);
     }
 
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        // 닫기 버튼이 없어 CancelButton을 쓸 수 없으므로 ESC를 직접 처리한다.
+        if (keyData == Keys.Escape)
+        {
+            Close();
+            return true;
+        }
+
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
     private CoreWebView2BrowserExtension? SelectedExtension =>
         _listView.SelectedItems.Count > 0
             ? _listView.SelectedItems[0].Tag as CoreWebView2BrowserExtension

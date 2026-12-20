@@ -51,6 +51,7 @@ internal static class DeskInfoIntegration
         }
 
         SendCopyData(CMD_DEL_PROGRAM, $"{{\"pid\":{Environment.ProcessId}}}");
+        _deskInfoWindow = IntPtr.Zero; // 중복 호출(마지막 창 닫힘, Main 종료) 시 한 번만 보낸다.
     }
 
     private static bool SendCopyData(int command, string json)

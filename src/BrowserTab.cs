@@ -203,54 +203,22 @@ internal sealed class BrowserTab : UserControl
 
     // ===== 선택 텍스트 번역 (Claude) =====
 
-    /// <summary>
-    /// 선택 영역을 기억해 두고 ID를 돌려준다(번역이 끝난 뒤 같은 영역을 바꾸기 위해).
-    /// 입력창(input/textarea)이면 선택 위치를, 그 외에는 Range 사본을 저장한다. 번역 중엔 커서를 진행 표시로 바꾼다.
-    /// </summary>
-    private const string CaptureSelectionScript = """
-        (function () {
-            var store = window.__myTubeTr || (window.__myTubeTr = {});
-            var id = 't' + Date.now() + Math.random().toString(36).slice(2);
-            var el = document.activeElement;
-            if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') &&
-                typeof el.selectionStart === 'number' && el.selectionEnd > el.selectionStart) {
-                store[id] = { el: el, s: el.selectionStart, e: el.selectionEnd };
-            } else {
-                var sel = window.getSelection();
-                if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return '';
-                store[id] = { range: sel.getRangeAt(0).cloneRange() };
-            }
-            document.documentElement.style.cursor = 'progress';
-            return id;
-        })()
-        """;
+    /// <summary>선택 영역을 문단·조각으로 나누고 번역문을 적용하는 페이지 스크립트(SelectionTranslate.js).</summary>
+    private static readonly Lazy<string> SelectionTranslateScript = new(() =>
+    {
+        using Stream stream = typeof(BrowserTab).Assembly.GetManifestResourceStream("MyTube.SelectionTranslate.js")!;
+        using StreamReader reader = new(stream);
+        return reader.ReadToEnd();
+    });
 
-    /// <summary>기억해 둔 선택 영역을 번역문으로 바꾼다. text가 null이면 바꾸지 않고 정리만 한다.</summary>
-    private const string ReplaceSelectionFunction = """
-        (function (id, text) {
-            document.documentElement.style.cursor = '';
-            var store = window.__myTubeTr || {};
-            var r = store[id];
-            delete store[id];
-            if (!r || text === null) return false;
-            if (r.el) {
-                r.el.focus();
-                r.el.setRangeText(text, r.s, r.e, 'end');
-                r.el.dispatchEvent(new Event('input', { bubbles: true }));
-                return true;
-            }
-            var frag = document.createDocumentFragment();
-            text.split('\n').forEach(function (line, i) {
-                if (i > 0) frag.appendChild(document.createElement('br'));
-                frag.appendChild(document.createTextNode(line));
-            });
-            r.range.deleteContents();
-            r.range.insertNode(frag);
-            var sel = window.getSelection();
-            if (sel) sel.removeAllRanges();
-            return true;
-        })
-        """;
+    private static readonly JsonSerializerOptions ScriptJsonOptions = new(JsonSerializerDefaults.Web);
+
+    private sealed record SelectionCapture(string Id, string Kind, List<ClaudeTranslator.Segment> Segments);
+
+    // 한 번의 호출에 담는 양과 동시 호출 수. 나눠 보내면 끝난 문단부터 화면에 반영된다.
+    private const int BatchMaxChars = 3000;
+    private const int BatchMaxSegments = 30;
+    private const int MaxParallelBatches = 3;
 
     private bool _translating;
 
@@ -291,55 +259,137 @@ internal sealed class BrowserTab : UserControl
         }
 
         _translating = true;
-        string id = string.Empty;
-        string? translated = null;
+        SelectionCapture? capture = null;
         try
         {
-            id = ParseJsonString(await Core.ExecuteScriptAsync(CaptureSelectionScript));
-            translated = await ClaudeTranslator.TranslateToKoreanAsync(text);
+            string json = await Core.ExecuteScriptAsync(SelectionTranslateScript.Value + "\n__myTubeTr.capture();");
+            capture = JsonSerializer.Deserialize<SelectionCapture>(json, ScriptJsonOptions);
+
+            if (capture is { Kind: "blocks" })
+            {
+                await TranslateBlocksAsync(capture);
+                return;
+            }
+
+            // 입력창은 일반 텍스트라 통째로 번역한다.
+            string translated = await ClaudeTranslator.TranslateToKoreanAsync(text);
+            bool replaced = capture is { Kind: "input" }
+                && await RunTranslateScriptAsync($"applyInput({ToJs(capture.Id)}, {ToJs(translated)})") == "true";
+
+            // iframe 안 선택 등 영역을 바꿀 수 없으면 번역문을 보여준다.
+            if (!replaced && !IsDisposed)
+            {
+                ShowTranslateMessage(translated, MessageBoxIcon.None);
+            }
         }
         catch (Exception ex)
         {
-            MessageBox.Show(FindForm(), "번역하지 못했습니다.\n\n" + ex.Message,
-                "Translate to Korean", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!IsDisposed)
+            {
+                ShowTranslateMessage("번역하지 못했습니다.\n\n" + ex.Message, MessageBoxIcon.Error);
+            }
         }
         finally
         {
             _translating = false;
-        }
-
-        bool replaced = false;
-        if (Core is not null && id.Length > 0)
-        {
-            try
+            if (capture is { Id.Length: > 0 })
             {
-                string call = $"{ReplaceSelectionFunction}({JsonSerializer.Serialize(id)}, {(translated is null ? "null" : JsonSerializer.Serialize(translated))})";
-                replaced = await Core.ExecuteScriptAsync(call) == "true";
+                await RunTranslateScriptAsync($"finish({ToJs(capture.Id)})");
             }
-            catch (Exception)
-            {
-                // 탭이 닫히는 중 등: 무시
-            }
-        }
-
-        // iframe 안 선택 등 영역을 바꿀 수 없으면 번역문을 보여준다.
-        if (translated is not null && !replaced)
-        {
-            MessageBox.Show(FindForm(), translated, "Translate to Korean", MessageBoxButtons.OK, MessageBoxIcon.None);
         }
     }
 
-    private static string ParseJsonString(string json)
+    /// <summary>문단들을 묶음으로 나눠 번역하고, 끝나는 묶음부터 텍스트만 바꾼다(링크·서식은 유지).</summary>
+    private async Task TranslateBlocksAsync(SelectionCapture capture)
+    {
+        if (capture.Segments.Count == 0)
+        {
+            ShowTranslateMessage("선택한 영역에 번역할 외국어 문장이 없습니다.", MessageBoxIcon.Information);
+            return;
+        }
+
+        int applied = 0;
+        Exception? error = null;
+        using SemaphoreSlim gate = new(MaxParallelBatches);
+
+        async Task RunBatchAsync(List<ClaudeTranslator.Segment> batch)
+        {
+            await gate.WaitAsync();
+            try
+            {
+                // 앞선 묶음이 실패했거나(키 오류 등) 탭이 닫혔으면 더 호출하지 않는다.
+                if (error is not null || IsDisposed)
+                {
+                    return;
+                }
+
+                List<ClaudeTranslator.Segment> translated = await ClaudeTranslator.TranslateSegmentsAsync(batch);
+                var results = translated.Select(s => new { s.Id, Runs = s.Runs.Select(r => r.Text) });
+                string count = await RunTranslateScriptAsync($"apply({ToJs(capture.Id)}, {ToJs(results)})");
+                applied += int.TryParse(count, out int n) ? n : 0;
+            }
+            catch (Exception ex)
+            {
+                error ??= ex;
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+
+        await Task.WhenAll(SplitIntoBatches(capture.Segments).Select(RunBatchAsync).ToList());
+
+        int missed = capture.Segments.Count - applied;
+        if (missed == 0 || IsDisposed)
+        {
+            return;
+        }
+
+        string message = $"문단 {capture.Segments.Count}개 중 {missed}개를 바꾸지 못했습니다(원문 유지).\n\n"
+            + (error?.Message ?? "번역하는 동안 페이지가 바뀌었거나 번역 결과가 원문 구조와 맞지 않았습니다.");
+        ShowTranslateMessage(message, error is null ? MessageBoxIcon.Warning : MessageBoxIcon.Error);
+    }
+
+    private static List<List<ClaudeTranslator.Segment>> SplitIntoBatches(List<ClaudeTranslator.Segment> segments)
+    {
+        List<List<ClaudeTranslator.Segment>> batches = new();
+        int chars = 0;
+        foreach (ClaudeTranslator.Segment segment in segments)
+        {
+            int length = segment.Runs.Sum(r => r.Text.Length);
+            if (batches.Count == 0 || batches[^1].Count >= BatchMaxSegments || chars + length > BatchMaxChars)
+            {
+                batches.Add(new());
+                chars = 0;
+            }
+
+            batches[^1].Add(segment);
+            chars += length;
+        }
+
+        return batches;
+    }
+
+    private static string ToJs<T>(T value) => JsonSerializer.Serialize(value, ScriptJsonOptions);
+
+    /// <summary>__myTubeTr의 함수를 호출한다. 페이지 이동이나 탭 닫힘으로 실패하면 "null".</summary>
+    private async Task<string> RunTranslateScriptAsync(string call)
     {
         try
         {
-            return JsonSerializer.Deserialize<string>(json) ?? string.Empty;
+            return IsDisposed || Core is null
+                ? "null"
+                : await Core.ExecuteScriptAsync($"window.__myTubeTr ? __myTubeTr.{call} : null");
         }
-        catch (JsonException)
+        catch (Exception)
         {
-            return string.Empty;
+            return "null";
         }
     }
+
+    private void ShowTranslateMessage(string message, MessageBoxIcon icon) =>
+        MessageBox.Show(FindForm(), message, "Translate to Korean", MessageBoxButtons.OK, icon);
 
     /// <summary>
     /// 페이지에 'f' 키 입력을 보내 'f' 키를 누른 것과 같은 효과(앱 + 플레이어 전체 화면 토글)를 낸다.

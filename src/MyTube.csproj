@@ -8,7 +8,7 @@
         <ImplicitUsings>enable</ImplicitUsings>
         <RootNamespace>MyTube</RootNamespace>
         <AssemblyName>MyTube</AssemblyName>
-        <Version>1.0.64</Version>
+        <Version>1.0.67</Version>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
         <!-- 실행 파일(EXE) 아이콘 -->
@@ -16,6 +16,9 @@
 
         <!-- 전역 지침: C# 데스크톱 앱은 항상 PerMonitorV2 -->
         <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+
+        <!-- 전역 지침: 대상 런타임이 없으면 상위 메이저 런타임에서 실행(runtimeconfig.json rollForward=Major) -->
+        <RollForward>Major</RollForward>
     </PropertyGroup>
 
     <ItemGroup>
@@ -41,6 +44,8 @@
     <ItemGroup>
         <!-- 창/작업표시줄 아이콘으로 쓰기 위해 .ico를 리소스로 포함 -->
         <EmbeddedResource Include="app.ico" LogicalName="MyTube.app.ico" />
+        <!-- 선택 영역 번역용 페이지 스크립트 -->
+        <EmbeddedResource Include="SelectionTranslate.js" LogicalName="MyTube.SelectionTranslate.js" />
     </ItemGroup>
 
     <ItemGroup>

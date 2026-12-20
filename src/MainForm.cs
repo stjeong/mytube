@@ -169,6 +169,15 @@ public partial class MainForm : Form
             _exitButton?.Dispose();
             _tabMenu.Dispose();
             _thumb?.Dispose();
+
+            // 마지막 창이면, 이어지는 창 파괴가 OS 안에서 멈춰도 프로세스가 남지 않게 한다.
+            // 세션은 FormClosing에서 이미 저장했고, 외부에 남는 것(DeskInfo 등록, 트레이 아이콘)은 여기서 먼저 정리한다.
+            if (s_primary is null)
+            {
+                ShutdownWatchdog.Arm(TimeSpan.FromSeconds(5));
+                DeskInfoIntegration.OnExit();
+                WindowsToast.Dispose();
+            }
         };
     }
 
