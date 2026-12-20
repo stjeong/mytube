@@ -53,6 +53,21 @@ internal static class WindowTheme
         DwmSetWindowAttribute(handle, DWMWA_TEXT_COLOR, ref textColor, sizeof(int));
     }
 
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+    private static extern int SetWindowTheme(IntPtr hwnd, string? subAppName, string? subIdList);
+
+    /// <summary>
+    /// 컨트롤의 시스템 스크롤바(AutoScroll 등)를 다크/라이트로 적용한다.
+    /// 스크롤바는 OS가 그리므로 BackColor로는 바뀌지 않는다. 핸들이 다시 만들어지면 다시 호출해야 한다.
+    /// </summary>
+    public static void ApplyScrollBars(Control control, bool dark)
+    {
+        if (control.IsHandleCreated)
+        {
+            SetWindowTheme(control.Handle, dark ? "DarkMode_Explorer" : null, null);
+        }
+    }
+
     /// <summary>Color를 Win32 COLORREF(0x00BBGGRR)로 변환.</summary>
     private static int ToColorRef(Color c) => c.R | (c.G << 8) | (c.B << 16);
 }

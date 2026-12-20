@@ -144,6 +144,9 @@ public partial class MainForm : Form
         CreateTabMenu();
         ApplyChromeTheme(_isDark);
 
+        // 탭이 넘칠 때 생기는 가로 스크롤바의 테마. 핸들이 (다시) 만들어질 때마다 적용한다.
+        tabStrip.HandleCreated += (_, _) => WindowTheme.ApplyScrollBars(tabStrip, _isDark);
+
         _edgeTimer.Tick += EdgeTimer_Tick;
 
         // 닫힐 때 이 창의 탭들과 현재 탭을 기억한다(마지막으로 닫힌 창 기준).
@@ -1345,6 +1348,7 @@ public partial class MainForm : Form
     private void ApplyChromeTheme(bool dark)
     {
         _isDark = dark;
+        WindowTheme.ApplyScrollBars(tabStrip, dark);
 
         if (dark)
         {
